@@ -2,7 +2,7 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.4";
+const VERSION = "1.5";
 
 // Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
 // les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
@@ -54,6 +54,8 @@ const etat = {
   niveaux: [],          // historique du niveau sonore du micro (24 dernières valeurs)
   sonChoisi: null,
   volumeEnCours: false, // l'utilisatrice bouge le curseur de volume
+  voixEnCours: false,   // idem pour le volume de la voix
+  directAttendu: null,  // { valeur, jusqua } : état demandé, le temps que la Pi le confirme
   deplacement: { mode: "glisse", rayon: 4.5, sens: "horaire", duree: 30, vitesse: 1.0 },
   lumiere: { power: false, couleur: 0, effet: "fixe", luminosite: 60, vitesse: 50 },
   lumiereTouchee: 0,    // instant du dernier réglage fait sur le téléphone
@@ -195,6 +197,7 @@ const ICONES = {
   lecture: `<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>`,
   precedent: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>`,
   stop: `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
+  micro: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"/></svg>`,
   cadenas: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#F08A78" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
   haut: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`,
   bas: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>`,
@@ -212,6 +215,7 @@ const vueAccueil = {
       <div><div class="surtitre">KUMPO SENTINEL</div><h1 style="margin-top:4px">Tableau de bord</h1></div>
       <span class="pastille attente" id="pastille">Connexion…</span>
     </div>
+    <a href="#/son" class="bandeau-direct" id="bandeau-direct" hidden><span class="point-direct"></span><span id="bandeau-direct-txt">MICRO EN DIRECT</span></a>
     <div class="grille-2">
       <div class="tuile">
         <span class="petit">Batterie</span>
@@ -290,6 +294,10 @@ const vueAccueil = {
       const libelle = { play: "En lecture", pause: "En pause", stop: "À l'arrêt" }[son.etat] || son.etat;
       $("#son-info").textContent = `${libelle}${son.volume != null ? ` · ${son.volume} %` : ""}`;
     }
+
+    const direct = microDirectActif();
+    $("#bandeau-direct").hidden = !direct;
+    if (direct && s && typeof s.volume_voix === "number") $("#bandeau-direct-txt").textContent = `MICRO EN DIRECT · voix ${s.volume_voix} %`;
 
     // Barres : échelle en racine carrée (proche de l'oreille) pour voir aussi les sons faibles.
     // Sous le seuil : ocre pâle ; au-dessus : ocre ; au-dessus de 75 % : rouge.
@@ -439,6 +447,16 @@ const vueDeplacer = {
 // Écran 3 — Son
 // ---------------------------------------------------------------------------
 let minuteurVolume = null;
+let minuteurVoix = null;
+
+// Micro en direct : l'état demandé l'emporte quelques secondes, le temps que la Pi le confirme.
+function microDirectActif() {
+  const a = etat.directAttendu;
+  const reel = !!(etat.status && etat.status.micro_direct);
+  if (a && Date.now() < a.jusqua && a.valeur !== reel) return a.valeur;
+  etat.directAttendu = null;
+  return reel;
+}
 
 const vueSon = {
   html: () => `
@@ -461,6 +479,18 @@ const vueSon = {
     <div class="curseur">
       <label for="vol"><span>Volume</span><span id="vol-val">—</span></label>
       <input id="vol" type="range" min="0" max="100" step="1" value="50">
+    </div>
+    <div class="carte" id="carte-direct">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <div><div style="font-size:14px;font-weight:600">Micro en direct</div><div class="petit">La voix du micro sort dans le haut-parleur</div></div>
+        <span class="badge gris" id="direct-badge">Coupé</span>
+      </div>
+      <button class="btn-direct" id="btn-direct" aria-pressed="false">${ICONES.micro}<span id="btn-direct-txt">Activer le micro</span></button>
+      <div class="curseur">
+        <label for="voix"><span>Volume de la voix</span><span id="voix-val">—</span></label>
+        <input id="voix" type="range" min="0" max="100" step="1" value="30">
+      </div>
+      <div class="petit">Coupure automatique après 5 min. Éloignez le micro du haut-parleur (effet Larsen).</div>
     </div>
     <div style="display:flex;flex-direction:column;gap:8px">
       <div style="display:flex;justify-content:space-between;font-size:13px"><span class="libelle">Bibliothèque · ~/kumpo/sons</span><span class="gris" id="nb-sons"></span></div>
@@ -508,6 +538,26 @@ const vueSon = {
     });
     vol.addEventListener("change", () => setTimeout(() => (etat.volumeEnCours = false), 1500));
 
+    $("#btn-direct").addEventListener("click", async () => {
+      const voulu = !microDirectActif();
+      etat.directAttendu = { valeur: voulu, jusqua: Date.now() + 5000 };
+      const b = $("#btn-direct");
+      b.disabled = true;
+      this.maj();
+      const ok = await commande("micro", { action: voulu ? "live_on" : "live_off" });
+      if (!ok) etat.directAttendu = null;
+      setTimeout(() => { b.disabled = false; }, 1000);
+      this.maj();
+    });
+    const voix = $("#voix");
+    voix.addEventListener("input", () => {
+      etat.voixEnCours = true;
+      $("#voix-val").textContent = `${voix.value} %`;
+      clearTimeout(minuteurVoix);
+      minuteurVoix = setTimeout(() => commande("micro", { action: "volume", value: Number(voix.value) }), 250);
+    });
+    voix.addEventListener("change", () => setTimeout(() => (etat.voixEnCours = false), 1500));
+
     $("#liste").addEventListener("click", (e) => {
       const b = e.target.closest(".piste");
       if (!b) return;
@@ -518,6 +568,22 @@ const vueSon = {
     this.maj();
   },
   maj() {
+    // Micro en direct
+    const direct = microDirectActif();
+    const st = etat.status || {};
+    $("#carte-direct").classList.toggle("direct-on", direct);
+    const bd = $("#btn-direct");
+    bd.classList.toggle("on", direct);
+    bd.setAttribute("aria-pressed", direct);
+    $("#btn-direct-txt").textContent = direct ? "Couper le micro" : "Activer le micro";
+    const badge = $("#direct-badge");
+    badge.textContent = direct ? "EN DIRECT" : "Coupé";
+    badge.className = direct ? "badge rouge" : "badge gris";
+    if (!etat.voixEnCours && typeof st.volume_voix === "number") {
+      $("#voix").value = st.volume_voix;
+      $("#voix-val").textContent = `${st.volume_voix} %`;
+    }
+
     const s = (etat.status && etat.status.son) || {};
     const liste = (etat.status && etat.status.sons) || [];
     const joue = s.etat === "play";

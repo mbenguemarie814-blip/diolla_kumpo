@@ -23,7 +23,7 @@ Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (ajoute la clé X-
 
 | Écran | État |
 |---|---|
-| Son | Branché : lecture, pause, reprise, arrêt, précédent, volume, bibliothèque |
+| Son | Branché : lecture, pause, reprise, arrêt, précédent, volume, bibliothèque, micro en direct (activer / couper, volume de la voix) |
 | Tableau de bord | Branché : état du robot en direct (toutes les 2 s), bouton ARRÊT |
 | Réglages | Branché : état de la Pi et de l'API, journal (`kumpo/event`) |
 | Lumière | Branché : couleur, effet, luminosité, vitesse, allumer / éteindre (`kumpo/cmd/lumiere`) |
@@ -53,7 +53,7 @@ Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (ajoute la clé X-
   `KUMPO_MOVE_ACTIF` ne vaut pas `oui`. Avant de l'activer (étape 6), remettre un code d'accès.
 - La clé `X-API-Key` ne quitte jamais Vercel.
 - Seules les routes de kumpo-api prévues sont relayées : `status`, `sons`, `events` (GET) et
-  `son`, `lumiere`, `move`, `stop` (POST).
+  `son`, `lumiere`, `micro`, `move`, `stop` (POST).
 - Déplacement (étape 6) : tant qu'un bouton du pavé est maintenu, l'application envoie un ordre
   `move` toutes les 330 ms, chacun valable 1 s (`ttl_ms: 1000`). Relâcher, quitter l'écran ou
   mettre l'application en arrière-plan envoie `stop`. **Le bouton ARRÊT de l'application ne
