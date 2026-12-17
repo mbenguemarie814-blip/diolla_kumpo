@@ -205,7 +205,7 @@ input[type=range] { width: 100%; accent-color: var(--ocre); height: 28px; margin
 .apercu { padding: 18px 14px; border-radius: 20px; background: var(--fond-nuit); border: 1px solid var(--bordure); display: flex; flex-direction: column; gap: 12px; }
 .leds { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 8px; }
 .leds div { aspect-ratio: 1; border-radius: 50%; transition: background .2s, box-shadow .2s; }
-.couleurs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+.couleurs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding: 0 8px; }
 .couleurs button { aspect-ratio: 1; min-height: 44px; border-radius: 50%; border: 3px solid var(--fond); padding: 0; cursor: pointer; }
 .couleurs button.on { border-color: var(--texte); }
 .effets button { height: 48px; border-radius: 14px; border: 1px solid var(--bordure); background: var(--surface); font-size: 13px; font-weight: 600; cursor: pointer; }

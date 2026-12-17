@@ -2,7 +2,7 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.2";
+const VERSION = "1.3";
 
 // Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
 // les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
@@ -26,13 +26,14 @@ const MODES = [
   { id: "transe", label: "TRANSE", nom: "Transe", desc: "Rotation sur place, avec lumière et son synchronisés." },
 ];
 
+// Couleurs pures pour le ruban : un canal à fond (le jaune réduit un peu le vert,
+// car le vert des WS2812B domine et donnerait un jaune verdâtre).
+// hex = pastille à l'écran ; led = valeur envoyée au ruban. La luminosité se règle avec le curseur.
 const COULEURS = [
-  { name: "Ocre raphia", hex: "#E0A93B" },
-  { name: "Terre rouge", hex: "#C93A24" },
-  { name: "Indigo", hex: "#4F5BD5" },
-  { name: "Blanc chaud", hex: "#FFE7C2" },
-  { name: "Vert", hex: "#3FB86B" },
-  { name: "Magenta", hex: "#D63AA6" },
+  { name: "Rouge", hex: "#FF0000", led: "#FF0000" },
+  { name: "Vert", hex: "#00FF00", led: "#00FF00" },
+  { name: "Bleu", hex: "#0040FF", led: "#0000FF" },
+  { name: "Jaune", hex: "#FFD800", led: "#FFA000" },
 ];
 
 const EFFETS = [
@@ -561,7 +562,7 @@ function envoyerLumiere() {
     const l = etat.lumiere;
     commande("lumiere", {
       power: l.power,
-      color: COULEURS[l.couleur].hex,
+      color: COULEURS[l.couleur].led,
       effect: l.effet,
       brightness: l.luminosite,
       speed: l.vitesse,
@@ -653,7 +654,7 @@ const vueLumiere = {
     }
     if (!r || Date.now() - etat.lumiereTouchee < 3000) return;
     const l = etat.lumiere;
-    const i = COULEURS.findIndex((c) => c.hex.toUpperCase() === String(r.color).toUpperCase());
+    const i = COULEURS.findIndex((c) => c.led.toUpperCase() === String(r.color).toUpperCase());
     Object.assign(l, {
       power: !!r.power,
       couleur: i >= 0 ? i : l.couleur,
