@@ -1,0 +1,11 @@
+# Secrets : jamais dans git
+.env
+.env.*
+*.env
+
+# Vercel
+.vercel/
+
+# Divers
+node_modules/
+.DS_Store

@@ -1,0 +1,794 @@
+// Kumpo Sentinel — application de pilotage (PWA).
+// Les écrans reprennent les maquettes de kumpo-app/maquettes/.
+// Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
+
+const VERSION = "1.0";
+
+// Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
+// les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
+const DEPLACEMENT_ACTIF = false;
+// Étape 5 du plan : l'écran Lumière sera branché quand kumpo-agent gérera le ruban.
+const LUMIERE_ACTIVE = false;
+
+const PERIODE_STATUS_MS = 2000;
+const PERIODE_EVENTS_MS = 5000;
+const PERIODE_MOVE_MS = 330;          // ~3 ordres par seconde, chacun valable 1 s
+const STATUS_PERIME_S = 30;           // au-delà, les données de la Pi sont trop vieilles
+
+// Titres lisibles des sons connus (sinon on dérive le titre du nom de fichier).
+const TITRES = {
+  "danse_masques_diola_kumpo_essamay.mp3": "Danse des masques diola — Kumpo (Essamay)",
+};
+
+const MODES = [
+  { id: "glisse", label: "GLISSEMENT", nom: "Glissement", desc: "Avance lente au milieu du public, en ligne droite ou en courbe douce." },
+  { id: "orbite", label: "ORBITE", nom: "Orbite", desc: "Tourne en cercle de 3 à 6 m autour du public, un côté plus vite que l’autre." },
+  { id: "transe", label: "TRANSE", nom: "Transe", desc: "Rotation sur place, avec lumière et son synchronisés." },
+];
+
+const COULEURS = [
+  { name: "Ocre raphia", hex: "#E0A93B" },
+  { name: "Terre rouge", hex: "#C93A24" },
+  { name: "Indigo", hex: "#4F5BD5" },
+  { name: "Blanc chaud", hex: "#FFE7C2" },
+  { name: "Vert", hex: "#3FB86B" },
+  { name: "Magenta", hex: "#D63AA6" },
+];
+
+const EFFETS = [
+  { id: "fixe", label: "Fixe" }, { id: "resp", label: "Respiration" }, { id: "vague", label: "Vague" },
+  { id: "chase", label: "Chenillard" }, { id: "rainbow", label: "Arc-en-ciel" }, { id: "son", label: "Au son" },
+];
+
+// ---------------------------------------------------------------------------
+// État de l'application
+// ---------------------------------------------------------------------------
+const etat = {
+  status: null,         // dernier /api/status (contenu de kumpo/status + age_s)
+  apiOk: null,          // true / false / null (pas encore su)
+  latence: null,        // aller-retour app → Vercel → kumpo-api, en ms
+  events: [],
+  niveaux: [],          // historique du niveau sonore du micro (24 dernières valeurs)
+  sonChoisi: null,
+  volumeEnCours: false, // l'utilisatrice bouge le curseur de volume
+  deplacement: { mode: "glisse", rayon: 4.5, sens: "horaire", duree: 30, vitesse: 1.0 },
+  lumiere: { couleur: 0, effet: "fixe", luminosite: 60, vitesse: 50 },
+};
+
+const $ = (sel, racine = document) => racine.querySelector(sel);
+const $$ = (sel, racine = document) => [...racine.querySelectorAll(sel)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const virgule = (n, d = 1) => Number(n).toFixed(d).replace(".", ",");
+
+function titreSon(fichier) {
+  if (!fichier) return "Aucun son";
+  if (TITRES[fichier]) return TITRES[fichier];
+  const base = fichier.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+  return base.charAt(0).toUpperCase() + base.slice(1);
+}
+
+// ---------------------------------------------------------------------------
+// Session (jeton signé par la fonction Vercel après vérification du code)
+// ---------------------------------------------------------------------------
+const CLE_SESSION = "kumpo.session";
+
+function lireSession() {
+  try {
+    const s = JSON.parse(localStorage.getItem(CLE_SESSION) || "null");
+    if (s && s.token && s.exp * 1000 > Date.now()) return s;
+  } catch { /* session illisible */ }
+  return null;
+}
+
+function deconnecter(message) {
+  localStorage.removeItem(CLE_SESSION);
+  arreterSuivi();
+  etat.status = null;
+  location.hash = "#/connexion";
+  if (message) toast(message);
+}
+
+// ---------------------------------------------------------------------------
+// Appels à la fonction Vercel
+// ---------------------------------------------------------------------------
+async function api(methode, route, corps) {
+  const session = lireSession();
+  if (!session && route !== "login") {
+    deconnecter("Session expirée : retapez le code d'accès");
+    throw new Error("session expirée");
+  }
+  const options = { method: methode, headers: { Accept: "application/json" }, cache: "no-store" };
+  if (session) options.headers.Authorization = `Bearer ${session.token}`;
+  if (corps !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(corps);
+  }
+  let r;
+  try {
+    r = await fetch(`/api/kumpo/${route}`, options);
+  } catch {
+    throw new Error("Pas de réseau : vérifiez la connexion du téléphone");
+  }
+  let data = {};
+  try { data = await r.json(); } catch { /* corps vide */ }
+  if (r.status === 401 && route !== "login") {
+    deconnecter(data.detail || "Session expirée : retapez le code d'accès");
+    throw new Error("session expirée");
+  }
+  if (!r.ok) {
+    const detail = Array.isArray(data.detail) ? "Commande refusée (contenu invalide)" : data.detail;
+    throw new Error(detail || `Erreur ${r.status}`);
+  }
+  return data;
+}
+
+// Envoie une commande ; affiche l'erreur éventuelle et rafraîchit l'état peu après.
+async function commande(route, corps) {
+  try {
+    await api("POST", route, corps);
+    setTimeout(rafraichirStatus, 400);
+    return true;
+  } catch (e) {
+    if (e.message !== "session expirée") toast(e.message);
+    return false;
+  }
+}
+
+async function rafraichirStatus() {
+  if (!lireSession()) return;
+  const t0 = performance.now();
+  try {
+    const s = await api("GET", "status");
+    etat.latence = Math.round(performance.now() - t0);
+    etat.apiOk = true;
+    etat.status = s;
+    if (typeof s.mic_level === "number") {
+      etat.niveaux.push(Math.max(0, Math.min(1, s.mic_level)));
+      if (etat.niveaux.length > 24) etat.niveaux.shift();
+    }
+  } catch (e) {
+    if (e.message === "session expirée") return;
+    etat.apiOk = false;
+  }
+  vueCourante?.maj?.();
+}
+
+async function rafraichirEvents() {
+  try {
+    const d = await api("GET", "events");
+    etat.events = Array.isArray(d) ? d : (d.events || []);
+    vueCourante?.majJournal?.();
+  } catch { /* affiché par l'état de connexion */ }
+}
+
+function robotEnLigne() {
+  const s = etat.status;
+  return !!(s && s.online && (s.age_s === undefined || s.age_s < STATUS_PERIME_S));
+}
+
+// ---------------------------------------------------------------------------
+// Suivi périodique (seulement quand l'application est visible)
+// ---------------------------------------------------------------------------
+let minuteurStatus = null;
+let minuteurEvents = null;
+
+function demarrerSuivi() {
+  arreterSuivi();
+  if (!lireSession() || document.hidden) return;
+  rafraichirStatus();
+  minuteurStatus = setInterval(rafraichirStatus, PERIODE_STATUS_MS);
+  if (vueCourante?.majJournal) {
+    rafraichirEvents();
+    minuteurEvents = setInterval(rafraichirEvents, PERIODE_EVENTS_MS);
+  }
+}
+
+function arreterSuivi() {
+  clearInterval(minuteurStatus);
+  clearInterval(minuteurEvents);
+  minuteurStatus = minuteurEvents = null;
+}
+
+document.addEventListener("visibilitychange", () => (document.hidden ? arreterSuivi() : demarrerSuivi()));
+
+// ---------------------------------------------------------------------------
+// Message temporaire
+// ---------------------------------------------------------------------------
+let minuteurToast = null;
+function toast(message, type = "erreur") {
+  const t = $("#toast");
+  t.textContent = message;
+  t.className = `toast ${type === "info" ? "info" : ""}`;
+  t.hidden = false;
+  clearTimeout(minuteurToast);
+  minuteurToast = setTimeout(() => (t.hidden = true), 3500);
+}
+
+// ---------------------------------------------------------------------------
+// Icônes
+// ---------------------------------------------------------------------------
+const ICONES = {
+  kumpo: (w = 120, h = 160) => `<svg viewBox="0 0 120 160" width="${w}" height="${h}" role="img" aria-label="Silhouette du Kumpo">
+    <line x1="60" y1="6" x2="60" y2="44" stroke="#E0A93B" stroke-width="4" stroke-linecap="round"/>
+    <path d="M60 44 C44 66 30 104 14 148 L106 148 C90 104 76 66 60 44 Z" fill="#2A241E" stroke="#E0A93B" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M60 52 L44 146 M60 52 L52 146 M60 52 L60 146 M60 52 L68 146 M60 52 L76 146 M60 52 L36 146 M60 52 L84 146 M60 52 L28 146 M60 52 L92 146" stroke="#C98F2A" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M8 148 L112 148" stroke="#C93A24" stroke-width="4" stroke-linecap="round"/></svg>`,
+  glisse: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#E0A93B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`,
+  orbite: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#E0A93B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M19 12l2-2M19 12l-2-2"/></svg>`,
+  transe: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#E0A93B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9"/><path d="M3 7v5h5"/><circle cx="12" cy="12" r="2"/></svg>`,
+  pause: `<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>`,
+  lecture: `<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>`,
+  precedent: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>`,
+  stop: `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
+  telephone: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#E0A93B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M12 7v7M9 11l3 3 3-3"/></svg>`,
+  cadenas: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#F08A78" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
+  haut: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`,
+  bas: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>`,
+  gauche: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>`,
+  droite: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`,
+};
+
+// ---------------------------------------------------------------------------
+// Écran 0 — Connexion
+// ---------------------------------------------------------------------------
+const vueConnexion = {
+  nav: false,
+  html: () => `
+    <div class="marque">
+      ${ICONES.kumpo()}
+      <h1>Kumpo Sentinel</h1>
+      <p>Pilotage du robot : déplacement,<br>son et lumière</p>
+    </div>
+    <form class="formulaire" id="form-code" novalidate>
+      <label for="code" class="libelle">Code d'accès</label>
+      <input id="code" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••••" required>
+      <button class="btn-principal" type="submit" id="btn-connexion">Se connecter</button>
+      <p id="msg-code">Le code protège le pilotage : sans lui, personne dans le public ne peut commander le robot.</p>
+    </form>
+    <div class="pied">
+      <div class="astuce" id="astuce-install">${ICONES.telephone}<span>Ajoutez l'app à l'écran d'accueil : elle s'ouvre en plein écran comme une vraie application.</span></div>
+      <div class="ligne-pied"><span>Serveur : kumpo-api</span><span>Version ${VERSION}</span></div>
+    </div>`,
+  monter(racine) {
+    racine.classList.add("connexion");
+    if (matchMedia("(display-mode: standalone)").matches || navigator.standalone) $("#astuce-install").hidden = true;
+    const champ = $("#code");
+    champ.focus();
+    $("#form-code").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const msg = $("#msg-code");
+      const bouton = $("#btn-connexion");
+      if (!champ.value) { champ.focus(); return; }
+      bouton.disabled = true;
+      bouton.textContent = "Vérification…";
+      try {
+        const s = await api("POST", "login", { pin: champ.value });
+        localStorage.setItem(CLE_SESSION, JSON.stringify(s));
+        location.hash = "#/accueil";
+      } catch (e) {
+        msg.textContent = e.message;
+        msg.classList.add("erreur");
+        champ.value = "";
+        champ.focus();
+      } finally {
+        bouton.disabled = false;
+        bouton.textContent = "Se connecter";
+      }
+    });
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Écran 1 — Tableau de bord
+// ---------------------------------------------------------------------------
+const vueAccueil = {
+  html: () => `
+    <div class="entete" style="align-items:flex-start">
+      <div><div class="surtitre">KUMPO SENTINEL</div><h1 style="margin-top:4px">Tableau de bord</h1></div>
+      <span class="pastille attente" id="pastille">Connexion…</span>
+    </div>
+    <div class="grille-2">
+      <div class="tuile">
+        <span class="petit">Batterie</span>
+        <span class="chiffre" id="bat">—</span>
+        <div class="jauge" id="bat-jauge" hidden><div style="width:0"></div></div>
+        <span class="petit" id="bat-info">2 × 12 V · mesure à venir</span>
+      </div>
+      <div class="tuile">
+        <span class="petit">Liaison</span>
+        <span class="chiffre" id="lat">—</span>
+        <span class="petit">App → serveur → Pi</span>
+        <span class="petit" id="lat-info">…</span>
+      </div>
+      <a href="#/deplacer" class="tuile">
+        <span class="petit">Mode</span>
+        <span class="chiffre" style="font-size:22px" id="mode">—</span>
+        <span class="petit" id="mode-info">Déplacement : étape 6</span>
+      </a>
+      <a href="#/son" class="tuile">
+        <span class="petit">Son</span>
+        <span style="font-size:15px;font-weight:600;line-height:1.3" id="son-titre">—</span>
+        <span class="petit ocre" id="son-info"></span>
+      </a>
+    </div>
+    <button class="btn-arret" id="btn-arret">ARRÊT<small>Arrêt immédiat des roues</small></button>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="libelle">Lancer un mode</div>
+      <div class="grille-3">
+        ${MODES.map((m) => `<a href="#/deplacer?mode=${m.id}" class="tuile tuile-mode">${ICONES[m.id]}<span>${m.nom}</span></a>`).join("")}
+      </div>
+    </div>
+    <div class="tuile">
+      <div style="display:flex;justify-content:space-between;font-size:13px"><span style="font-weight:600">Niveau sonore du public</span><span class="gris" id="micro-info">micro USB</span></div>
+      <div class="barres" id="barres">${"<div></div>".repeat(24)}</div>
+    </div>`,
+  monter() {
+    $("#btn-arret").addEventListener("click", async () => {
+      if (await commande("stop", {})) toast("Ordre d'arrêt envoyé", "info");
+    });
+    this.maj();
+  },
+  maj() {
+    const s = etat.status;
+    const p = $("#pastille");
+    if (etat.apiOk === false) { p.className = "pastille hors"; p.textContent = "Serveur injoignable"; }
+    else if (!s) { p.className = "pastille attente"; p.textContent = "Connexion…"; }
+    else if (robotEnLigne()) { p.className = "pastille"; p.textContent = "Robot en ligne"; }
+    else { p.className = "pastille hors"; p.textContent = "Robot hors ligne"; }
+
+    // Batterie : affichée seulement quand la Pi la mesurera.
+    if (s && typeof s.battery_v === "number") {
+      $("#bat").textContent = `${virgule(s.battery_v)} V`;
+      $("#bat-info").textContent = "2 × 12 V en série";
+    }
+
+    $("#lat").textContent = etat.latence != null && etat.apiOk ? `${etat.latence} ms` : "—";
+    const li = $("#lat-info");
+    if (s && s.age_s !== undefined) {
+      const frais = s.age_s < STATUS_PERIME_S;
+      li.textContent = frais ? `Pi vue il y a ${Math.round(s.age_s)} s` : "Pas de nouvelles de la Pi";
+      li.className = `petit ${frais ? "ok" : "ko"}`;
+    } else {
+      li.textContent = etat.apiOk === false ? "kumpo-api ne répond pas" : "…";
+      li.className = `petit ${etat.apiOk === false ? "ko" : ""}`;
+    }
+
+    if (s && s.mode) {
+      const m = MODES.find((x) => x.id === s.mode);
+      $("#mode").textContent = m ? m.label : String(s.mode).toUpperCase();
+      $("#mode-info").textContent = s.moving ? "En mouvement" : "Arrêté";
+    }
+
+    const son = s && s.son;
+    if (son) {
+      $("#son-titre").textContent = son.file ? titreSon(son.file) : "Aucun son";
+      const libelle = { play: "En lecture", pause: "En pause", stop: "À l'arrêt" }[son.etat] || son.etat;
+      $("#son-info").textContent = `${libelle}${son.volume != null ? ` · ${son.volume} %` : ""}`;
+    }
+
+    const barres = $("#barres");
+    if (etat.niveaux.length) {
+      barres.classList.remove("vide");
+      const niv = Array(24 - etat.niveaux.length).fill(0).concat(etat.niveaux);
+      $$("div", barres).forEach((b, i) => {
+        b.style.height = `${Math.max(4, niv[i] * 100)}%`;
+        b.classList.toggle("fort", niv[i] > 0.75);
+      });
+      $("#micro-info").textContent = "micro USB";
+    } else {
+      barres.classList.add("vide");
+      $$("div", barres).forEach((b) => (b.style.height = "4px"));
+      $("#micro-info").textContent = "micro : étape 7";
+    }
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Écran 2 — Déplacement
+// ---------------------------------------------------------------------------
+let maintien = null;   // { dir, minuteur, bouton } pendant qu'un bouton du pavé est maintenu
+let seq = 0;
+
+function corpsMove(dir) {
+  const d = etat.deplacement;
+  const corps = { mode: d.mode, dir, speed: d.vitesse, ttl_ms: 1000, seq: ++seq };
+  if (d.mode === "orbite") Object.assign(corps, { radius: d.rayon, sens: d.sens });
+  if (d.mode === "transe") corps.duree_s = d.duree;
+  return corps;
+}
+
+function relacher() {
+  if (!maintien) return;
+  clearInterval(maintien.minuteur);
+  maintien.bouton.classList.remove("actif");
+  maintien = null;
+  commande("stop", {});
+}
+
+function maintenir(bouton, dir) {
+  if (!DEPLACEMENT_ACTIF) return;
+  relacher();
+  bouton.classList.add("actif");
+  const envoyer = () => api("POST", "move", corpsMove(dir)).catch((e) => {
+    if (e.message !== "session expirée") toast(e.message);
+    relacher();
+  });
+  maintien = { dir, bouton, minuteur: setInterval(envoyer, PERIODE_MOVE_MS) };
+  envoyer();
+}
+
+// Sécurité : tout ce qui fait perdre le contact avec le bouton arrête les roues.
+window.addEventListener("blur", relacher);
+window.addEventListener("pagehide", relacher);
+document.addEventListener("visibilitychange", () => document.hidden && relacher());
+
+const vueDeplacer = {
+  html: () => {
+    const d = etat.deplacement;
+    return `
+    <div class="entete"><h1>Déplacement</h1><span class="info">4 roues · JYQD</span></div>
+    ${DEPLACEMENT_ACTIF ? "" : `<div class="verrou">${ICONES.cadenas}<span><b>Déplacement verrouillé.</b> Il sera activé à l'étape 6, après le test d'une roue, les résistances de sécurité, le chien de garde de l'Arduino et l'arrêt d'urgence matériel. Le bouton ARRÊT reste actif.</span></div>`}
+    <div class="segments" role="group" aria-label="Mode">
+      ${MODES.map((m) => `<button data-mode="${m.id}" aria-pressed="${m.id === d.mode}" class="${m.id === d.mode ? "on" : ""}">${m.label}</button>`).join("")}
+    </div>
+    <p class="description" id="desc"></p>
+    <div class="carte" id="options"></div>
+    <div class="pave" id="pave">
+      <div class="cercle"></div>
+      <button data-dir="avant" aria-label="Avancer (maintenir)" style="left:80px;top:0">${ICONES.haut}</button>
+      <button data-dir="arriere" aria-label="Reculer (maintenir)" style="left:80px;bottom:0">${ICONES.bas}</button>
+      <button data-dir="gauche" aria-label="Tourner à gauche (maintenir)" style="left:0;top:80px">${ICONES.gauche}</button>
+      <button data-dir="droite" aria-label="Tourner à droite (maintenir)" style="right:0;top:80px">${ICONES.droite}</button>
+      <div class="centre">Maintenir<br>pour rouler</div>
+    </div>
+    <p class="petit" style="margin:-4px 0 0;text-align:center">Relâcher = arrêt en moins d'1 s</p>
+    <div class="curseur">
+      <label for="vit"><span>Vitesse maximale</span><span id="vit-val">${virgule(d.vitesse)} km/h</span></label>
+      <input id="vit" type="range" min="0.5" max="1.5" step="0.1" value="${d.vitesse}">
+    </div>
+    <button class="btn-arret compact" id="btn-arret">ARRÊT</button>`;
+  },
+  monter() {
+    const d = etat.deplacement;
+    const params = new URLSearchParams(location.hash.split("?")[1] || "");
+    if (MODES.some((m) => m.id === params.get("mode"))) d.mode = params.get("mode");
+
+    const dessinerMode = () => {
+      $$(".segments button").forEach((b) => {
+        const on = b.dataset.mode === d.mode;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", on);
+      });
+      $("#desc").textContent = MODES.find((m) => m.id === d.mode).desc;
+      const opt = $("#options");
+      if (d.mode === "glisse") {
+        opt.innerHTML = `<div style="display:flex;justify-content:space-between;font-size:13px"><span style="font-weight:600">Direction</span><span class="gris">avant / arrière, virages doux</span></div><div class="petit">Utilisez le pavé ci-dessous.</div>`;
+      } else if (d.mode === "orbite") {
+        opt.innerHTML = `<div class="curseur"><label for="rayon"><span>Rayon du cercle</span><span id="rayon-val">${virgule(d.rayon)} m</span></label>
+          <input id="rayon" type="range" min="3" max="6" step="0.5" value="${d.rayon}"></div>
+          <div class="choix"><button data-sens="horaire" class="${d.sens === "horaire" ? "on" : ""}">↻ Horaire</button><button data-sens="antihoraire" class="${d.sens === "antihoraire" ? "on" : ""}">↺ Anti-horaire</button></div>`;
+        $("#rayon").addEventListener("input", (e) => { d.rayon = Number(e.target.value); $("#rayon-val").textContent = `${virgule(d.rayon)} m`; });
+        $$(".choix button", opt).forEach((b) => b.addEventListener("click", () => {
+          d.sens = b.dataset.sens;
+          $$(".choix button", opt).forEach((x) => x.classList.toggle("on", x === b));
+        }));
+      } else {
+        opt.innerHTML = `<div class="curseur"><label for="duree"><span>Durée de la transe</span><span id="duree-val">${d.duree} s</span></label>
+          <input id="duree" type="range" min="10" max="120" step="10" value="${d.duree}"></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span>Lumière + son synchronisés</span><span class="gris">étapes 5 et 6</span></div>`;
+        $("#duree").addEventListener("input", (e) => { d.duree = Number(e.target.value); $("#duree-val").textContent = `${d.duree} s`; });
+      }
+    };
+    $$(".segments button").forEach((b) => b.addEventListener("click", () => { d.mode = b.dataset.mode; dessinerMode(); }));
+    dessinerMode();
+
+    $("#vit").addEventListener("input", (e) => { d.vitesse = Number(e.target.value); $("#vit-val").textContent = `${virgule(d.vitesse)} km/h`; });
+
+    $$("#pave button").forEach((b) => {
+      b.disabled = !DEPLACEMENT_ACTIF;
+      b.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        b.setPointerCapture(e.pointerId);
+        maintenir(b, b.dataset.dir);
+      });
+      ["pointerup", "pointercancel", "lostpointercapture"].forEach((t) => b.addEventListener(t, relacher));
+      b.addEventListener("contextmenu", (e) => e.preventDefault());
+    });
+
+    $("#btn-arret").addEventListener("click", async () => {
+      relacher();
+      if (await commande("stop", {})) toast("Ordre d'arrêt envoyé", "info");
+    });
+  },
+  demonter: relacher,
+};
+
+// ---------------------------------------------------------------------------
+// Écran 3 — Son
+// ---------------------------------------------------------------------------
+let minuteurVolume = null;
+
+const vueSon = {
+  html: () => `
+    <div class="entete"><h1>Son</h1><span class="info">Sortie : son de la Pi</span></div>
+    <div class="lecteur">
+      <div style="display:flex;gap:14px;align-items:center">
+        <div class="pochette" id="pochette"><div style="height:18px"></div><div style="height:30px"></div><div style="height:22px"></div><div style="height:34px"></div><div style="height:14px"></div></div>
+        <div style="min-width:0">
+          <div style="font-size:12px;color:var(--ocre);font-weight:600" id="son-etat">—</div>
+          <div class="titre-son" id="son-titre">—</div>
+          <div class="fichier" id="son-fichier"></div>
+        </div>
+      </div>
+      <div class="commandes">
+        <button class="btn-rond" id="btn-prec" aria-label="Son précédent">${ICONES.precedent}</button>
+        <button class="btn-lecture" id="btn-lecture" aria-label="Lecture">${ICONES.lecture}</button>
+        <button class="btn-rond" id="btn-stop" aria-label="Arrêter le son">${ICONES.stop}</button>
+      </div>
+    </div>
+    <div class="curseur">
+      <label for="vol"><span>Volume</span><span id="vol-val">—</span></label>
+      <input id="vol" type="range" min="0" max="100" step="1" value="50">
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;justify-content:space-between;font-size:13px"><span class="libelle">Bibliothèque · ~/kumpo/sons</span><span class="gris" id="nb-sons"></span></div>
+      <div class="liste" id="liste"></div>
+    </div>
+    <div class="carte">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <div><div style="font-size:14px;font-weight:600">Réagir au public</div><div class="petit">Le micro déclenche lumière et son</div></div>
+        <span class="badge gris">Étape 7</span>
+      </div>
+      <div class="curseur" style="opacity:.5">
+        <label for="seuil"><span style="font-weight:400" class="petit">Seuil de déclenchement</span><span>65 %</span></label>
+        <input id="seuil" type="range" min="0" max="100" value="65" disabled>
+      </div>
+    </div>`,
+  monter() {
+    const sons = () => (etat.status && etat.status.sons) || [];
+    const son = () => (etat.status && etat.status.son) || {};
+
+    $("#btn-lecture").addEventListener("click", () => {
+      const s = son();
+      const choisi = etat.sonChoisi || s.file || sons()[0];
+      if (s.etat === "play") return commande("son", { action: "pause" });
+      if (s.etat === "pause" && (!choisi || choisi === s.file)) return commande("son", { action: "play" });
+      if (!choisi) return toast("Aucun son dans ~/kumpo/sons");
+      commande("son", { action: "play", file: choisi });
+    });
+    $("#btn-stop").addEventListener("click", () => commande("son", { action: "stop" }));
+    $("#btn-prec").addEventListener("click", () => {
+      const liste = sons();
+      if (!liste.length) return;
+      const i = liste.indexOf(etat.sonChoisi || son().file);
+      const prec = liste[(i - 1 + liste.length) % liste.length];
+      etat.sonChoisi = prec;
+      commande("son", { action: "play", file: prec });
+      this.maj();
+    });
+
+    const vol = $("#vol");
+    vol.addEventListener("input", () => {
+      etat.volumeEnCours = true;
+      $("#vol-val").textContent = `${vol.value} %`;
+      clearTimeout(minuteurVolume);
+      minuteurVolume = setTimeout(() => commande("son", { action: "volume", value: Number(vol.value) }), 250);
+    });
+    vol.addEventListener("change", () => setTimeout(() => (etat.volumeEnCours = false), 1500));
+
+    $("#liste").addEventListener("click", (e) => {
+      const b = e.target.closest(".piste");
+      if (!b) return;
+      etat.sonChoisi = b.dataset.file;
+      commande("son", { action: "play", file: b.dataset.file });
+      this.maj();
+    });
+    this.maj();
+  },
+  maj() {
+    const s = (etat.status && etat.status.son) || {};
+    const liste = (etat.status && etat.status.sons) || [];
+    const joue = s.etat === "play";
+    const courant = s.file || etat.sonChoisi || liste[0];
+
+    $("#son-etat").textContent = !etat.status ? (etat.apiOk === false ? "SERVEUR INJOIGNABLE" : "CONNEXION…")
+      : !robotEnLigne() ? "ROBOT HORS LIGNE"
+      : ({ play: "EN LECTURE", pause: "EN PAUSE", stop: "À L'ARRÊT" }[s.etat] || "—");
+    $("#son-titre").textContent = courant ? titreSon(courant) : "Aucun son";
+    $("#son-fichier").textContent = courant || "";
+    $("#pochette").classList.toggle("joue", joue);
+    const bl = $("#btn-lecture");
+    bl.innerHTML = joue ? ICONES.pause : ICONES.lecture;
+    bl.setAttribute("aria-label", joue ? "Pause" : "Lecture");
+
+    if (!etat.volumeEnCours && typeof s.volume === "number") {
+      $("#vol").value = s.volume;
+      $("#vol-val").textContent = `${s.volume} %`;
+    }
+
+    $("#nb-sons").textContent = `${liste.length} son${liste.length > 1 ? "s" : ""}`;
+    const choisi = etat.sonChoisi || s.file;
+    const html = liste.map((f, i) => `
+      <button class="piste ${f === choisi ? "on" : ""}" data-file="${esc(f)}">
+        <span class="num">${i + 1}</span>
+        <span class="nom">${esc(titreSon(f))}</span>
+        <span class="tag">${f === s.file && s.etat !== "stop" ? (joue ? "en lecture" : "en pause") : esc(f.split(".").pop().toUpperCase())}</span>
+      </button>`).join("") || `<div class="petit">Aucun son reçu de la Pi pour l'instant.</div>`;
+    const el = $("#liste");
+    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Écran 4 — Lumière (aperçu local ; branché à l'étape 5)
+// ---------------------------------------------------------------------------
+function couleursLeds() {
+  const l = etat.lumiere;
+  const c = COULEURS[l.couleur].hex;
+  const arc = ["#E5533D", "#E0A93B", "#D8D24A", "#3FB86B", "#3AA7D6", "#4F5BD5", "#9B4FD5", "#D63AA6"];
+  const leds = [];
+  for (let i = 0; i < 20; i++) {
+    let col = c;
+    if (l.effet === "rainbow") col = arc[i % arc.length];
+    else if (l.effet === "chase") col = i % 4 === 0 ? c : "#2A241E";
+    else if (l.effet === "vague") col = i % 6 < 3 ? c : c + "66";
+    else if (l.effet === "resp") col = c + "AA";
+    else if (l.effet === "son") col = Math.abs(i - 9.5) < 6 ? c : "#2A241E";
+    leds.push(col);
+  }
+  return leds;
+}
+
+const vueLumiere = {
+  html: () => {
+    const l = etat.lumiere;
+    return `
+    <div class="entete"><h1>Lumière</h1><span class="info">Ruban WS2812B · 20 LED</span></div>
+    ${LUMIERE_ACTIVE ? "" : `<div class="verrou" style="background:var(--surface);border-color:var(--bordure)"><span>Aperçu seulement : le ruban sera piloté à l'étape 5.</span></div>`}
+    <div class="apercu">
+      <div class="leds" id="leds">${"<div></div>".repeat(20)}</div>
+      <div style="display:flex;justify-content:space-between;font-size:12px" class="gris"><span>Aperçu</span><span style="color:var(--texte);font-weight:600" id="fx-nom"></span></div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="libelle">Couleur</div>
+      <div class="couleurs">${COULEURS.map((c, i) => `<button data-c="${i}" aria-label="${c.name}" style="background:${c.hex}"></button>`).join("")}</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="libelle">Effet</div>
+      <div class="grille-3 effets">${EFFETS.map((e) => `<button data-e="${e.id}">${e.label}</button>`).join("")}</div>
+    </div>
+    <div class="curseur">
+      <label for="lum"><span>Luminosité</span><span id="lum-val">${l.luminosite} %</span></label>
+      <input id="lum" type="range" min="0" max="100" value="${l.luminosite}">
+      <label for="vfx" style="margin-top:6px"><span>Vitesse de l’effet</span><span id="vfx-val"></span></label>
+      <input id="vfx" type="range" min="1" max="100" value="${l.vitesse}">
+    </div>
+    <div class="option">
+      <div><div class="t">Suivre le mode TRANSE</div><div class="petit">La lumière s’accorde au déplacement</div></div>
+      <span class="badge gris">Étape 6</span>
+    </div>
+    <button class="btn-second" id="btn-eteindre" ${LUMIERE_ACTIVE ? "" : "disabled"}>Éteindre le ruban</button>`;
+  },
+  monter() {
+    const l = etat.lumiere;
+    const dessiner = () => {
+      const leds = couleursLeds();
+      $$("#leds div").forEach((d, i) => {
+        d.style.background = leds[i];
+        d.style.boxShadow = `0 0 10px ${leds[i]}`;
+        d.style.opacity = 0.35 + 0.65 * (l.luminosite / 100);
+      });
+      $$(".couleurs button").forEach((b) => { const on = Number(b.dataset.c) === l.couleur; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+      $$(".effets button").forEach((b) => { const on = b.dataset.e === l.effet; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+      $("#fx-nom").textContent = `${EFFETS.find((e) => e.id === l.effet).label} · ${COULEURS[l.couleur].name}`;
+      $("#lum-val").textContent = `${l.luminosite} %`;
+      $("#vfx-val").textContent = l.vitesse < 34 ? "Lente" : l.vitesse < 67 ? "Moyenne" : "Rapide";
+    };
+    $$(".couleurs button").forEach((b) => b.addEventListener("click", () => { l.couleur = Number(b.dataset.c); dessiner(); }));
+    $$(".effets button").forEach((b) => b.addEventListener("click", () => { l.effet = b.dataset.e; dessiner(); }));
+    $("#lum").addEventListener("input", (e) => { l.luminosite = Number(e.target.value); dessiner(); });
+    $("#vfx").addEventListener("input", (e) => { l.vitesse = Number(e.target.value); dessiner(); });
+    dessiner();
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Écran 5 — Réglages
+// ---------------------------------------------------------------------------
+function heure(ts) {
+  if (!ts) return "";
+  const d = new Date(ts < 1e12 ? ts * 1000 : ts);
+  return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+}
+
+const vueReglages = {
+  html: () => `
+    <h1>Réglages</h1>
+    <section class="section">
+      <h2>Chaîne de sécurité</h2>
+      <div class="rang"><span>Arrêt d’urgence matériel</span><span class="gris">à installer (étape 6)</span></div>
+      <div class="rang"><span>Ordre de déplacement valable</span><span style="font-weight:600">1 s</span></div>
+      <div class="rang"><span>Chien de garde de la Pi</span><span class="gris">étape 6</span></div>
+      <div class="rang"><span>Chien de garde de l’Arduino (0,5 s)</span><span class="gris">étape 6</span></div>
+    </section>
+    <section class="section">
+      <h2>Connexion</h2>
+      <div class="rang"><span>Raspberry Pi</span><span id="r-pi">…</span></div>
+      <div class="rang"><span>Serveur kumpo-api</span><span id="r-api" class="gris">port 8002 · via Vercel</span></div>
+      <div class="rang"><span>Broker MQTT</span><span class="gris">compte « kumpo »</span></div>
+      <div class="rang"><span>Arduino (roues)</span><span class="gris">étape 6</span></div>
+    </section>
+    <section class="section" style="padding-bottom:8px">
+      <h2>Journal</h2>
+      <div id="journal"><div class="journal-ligne"><span class="m gris">Chargement…</span></div></div>
+    </section>
+    <button class="btn-second" id="btn-deco">Se déconnecter</button>
+    <div class="ligne-pied"><span>Kumpo Sentinel</span><span>Version ${VERSION}</span></div>`,
+  monter() {
+    $("#btn-deco").addEventListener("click", () => deconnecter());
+    this.maj();
+  },
+  maj() {
+    const pi = $("#r-pi");
+    if (!etat.status) { pi.textContent = etat.apiOk === false ? "inconnu" : "…"; pi.className = "gris"; }
+    else if (robotEnLigne()) { pi.textContent = "En ligne"; pi.className = "ok"; }
+    else { pi.textContent = "Hors ligne"; pi.className = "ko"; }
+    const a = $("#r-api");
+    if (etat.apiOk === false) { a.textContent = "injoignable"; a.className = "ko"; }
+    else if (etat.apiOk) { a.textContent = `OK · ${etat.latence} ms`; a.className = "ok"; }
+  },
+  majJournal() {
+    const ev = [...etat.events].sort((x, y) => (y.ts || 0) - (x.ts || 0)).slice(0, 30);
+    $("#journal").innerHTML = ev.length
+      ? ev.map((e) => `<div class="journal-ligne"><span class="h">${esc(heure(e.ts))}</span><span class="p ${e.niveau === "alerte" ? "alerte" : ""}"></span><span class="m">${esc(e.msg)}</span></div>`).join("")
+      : `<div class="journal-ligne"><span class="m gris">Aucun événement pour l'instant.</span></div>`;
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Navigation
+// ---------------------------------------------------------------------------
+const VUES = {
+  connexion: vueConnexion,
+  accueil: vueAccueil,
+  deplacer: vueDeplacer,
+  son: vueSon,
+  lumiere: vueLumiere,
+  reglages: vueReglages,
+};
+
+let vueCourante = null;
+
+function afficher() {
+  let nom = (location.hash.replace(/^#\/?/, "").split("?")[0]) || "accueil";
+  if (!VUES[nom]) nom = "accueil";
+  const connecte = !!lireSession();
+  if (!connecte && nom !== "connexion") { location.replace("#/connexion"); return; }
+  if (connecte && nom === "connexion") { location.replace("#/accueil"); return; }
+
+  vueCourante?.demonter?.();
+  const vue = VUES[nom];
+  const racine = $("#app");
+  racine.className = `app${vue.nav === false ? " sans-nav" : ""}`;
+  racine.innerHTML = vue.html();
+  $("#nav").hidden = vue.nav === false;
+  $$("#nav .tab").forEach((t) => {
+    const on = t.dataset.tab === nom;
+    t.classList.toggle("on", on);
+    if (on) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
+  });
+  vueCourante = vue;
+  vue.monter?.(racine);
+  window.scrollTo(0, 0);
+  demarrerSuivi();
+}
+
+window.addEventListener("hashchange", afficher);
+afficher();
+
+// ---------------------------------------------------------------------------
+// Service worker (installation sur l'écran d'accueil)
+// ---------------------------------------------------------------------------
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
