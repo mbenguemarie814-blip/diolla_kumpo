@@ -2,7 +2,7 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.0";
+const VERSION = "1.1";
 
 // Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
 // les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
@@ -46,6 +46,7 @@ const EFFETS = [
 const etat = {
   status: null,         // dernier /api/status (contenu de kumpo/status + age_s)
   apiOk: null,          // true / false / null (pas encore su)
+  erreur: null,         // dernier message d'erreur de l'API (affiché à l'écran)
   latence: null,        // aller-retour app → Vercel → kumpo-api, en ms
   events: [],
   niveaux: [],          // historique du niveau sonore du micro (24 dernières valeurs)
@@ -68,37 +69,10 @@ function titreSon(fichier) {
 }
 
 // ---------------------------------------------------------------------------
-// Session (jeton signé par la fonction Vercel après vérification du code)
-// ---------------------------------------------------------------------------
-const CLE_SESSION = "kumpo.session";
-
-function lireSession() {
-  try {
-    const s = JSON.parse(localStorage.getItem(CLE_SESSION) || "null");
-    if (s && s.token && s.exp * 1000 > Date.now()) return s;
-  } catch { /* session illisible */ }
-  return null;
-}
-
-function deconnecter(message) {
-  localStorage.removeItem(CLE_SESSION);
-  arreterSuivi();
-  etat.status = null;
-  location.hash = "#/connexion";
-  if (message) toast(message);
-}
-
-// ---------------------------------------------------------------------------
 // Appels à la fonction Vercel
 // ---------------------------------------------------------------------------
 async function api(methode, route, corps) {
-  const session = lireSession();
-  if (!session && route !== "login") {
-    deconnecter("Session expirée : retapez le code d'accès");
-    throw new Error("session expirée");
-  }
   const options = { method: methode, headers: { Accept: "application/json" }, cache: "no-store" };
-  if (session) options.headers.Authorization = `Bearer ${session.token}`;
   if (corps !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(corps);
@@ -111,10 +85,6 @@ async function api(methode, route, corps) {
   }
   let data = {};
   try { data = await r.json(); } catch { /* corps vide */ }
-  if (r.status === 401 && route !== "login") {
-    deconnecter(data.detail || "Session expirée : retapez le code d'accès");
-    throw new Error("session expirée");
-  }
   if (!r.ok) {
     const detail = Array.isArray(data.detail) ? "Commande refusée (contenu invalide)" : data.detail;
     throw new Error(detail || `Erreur ${r.status}`);
@@ -129,26 +99,26 @@ async function commande(route, corps) {
     setTimeout(rafraichirStatus, 400);
     return true;
   } catch (e) {
-    if (e.message !== "session expirée") toast(e.message);
+    toast(e.message);
     return false;
   }
 }
 
 async function rafraichirStatus() {
-  if (!lireSession()) return;
   const t0 = performance.now();
   try {
     const s = await api("GET", "status");
     etat.latence = Math.round(performance.now() - t0);
     etat.apiOk = true;
+    etat.erreur = null;
     etat.status = s;
     if (typeof s.mic_level === "number") {
       etat.niveaux.push(Math.max(0, Math.min(1, s.mic_level)));
       if (etat.niveaux.length > 24) etat.niveaux.shift();
     }
   } catch (e) {
-    if (e.message === "session expirée") return;
     etat.apiOk = false;
+    etat.erreur = e.message;
   }
   vueCourante?.maj?.();
 }
@@ -174,7 +144,7 @@ let minuteurEvents = null;
 
 function demarrerSuivi() {
   arreterSuivi();
-  if (!lireSession() || document.hidden) return;
+  if (document.hidden) return;
   rafraichirStatus();
   minuteurStatus = setInterval(rafraichirStatus, PERIODE_STATUS_MS);
   if (vueCourante?.majJournal) {
@@ -208,11 +178,6 @@ function toast(message, type = "erreur") {
 // Icônes
 // ---------------------------------------------------------------------------
 const ICONES = {
-  kumpo: (w = 120, h = 160) => `<svg viewBox="0 0 120 160" width="${w}" height="${h}" role="img" aria-label="Silhouette du Kumpo">
-    <line x1="60" y1="6" x2="60" y2="44" stroke="#E0A93B" stroke-width="4" stroke-linecap="round"/>
-    <path d="M60 44 C44 66 30 104 14 148 L106 148 C90 104 76 66 60 44 Z" fill="#2A241E" stroke="#E0A93B" stroke-width="3" stroke-linejoin="round"/>
-    <path d="M60 52 L44 146 M60 52 L52 146 M60 52 L60 146 M60 52 L68 146 M60 52 L76 146 M60 52 L36 146 M60 52 L84 146 M60 52 L28 146 M60 52 L92 146" stroke="#C98F2A" stroke-width="1.6" stroke-linecap="round"/>
-    <path d="M8 148 L112 148" stroke="#C93A24" stroke-width="4" stroke-linecap="round"/></svg>`,
   glisse: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#E0A93B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`,
   orbite: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#E0A93B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M19 12l2-2M19 12l-2-2"/></svg>`,
   transe: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#E0A93B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9"/><path d="M3 7v5h5"/><circle cx="12" cy="12" r="2"/></svg>`,
@@ -220,62 +185,11 @@ const ICONES = {
   lecture: `<svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>`,
   precedent: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>`,
   stop: `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
-  telephone: `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#E0A93B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M12 7v7M9 11l3 3 3-3"/></svg>`,
   cadenas: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#F08A78" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
   haut: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`,
   bas: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>`,
   gauche: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>`,
   droite: `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`,
-};
-
-// ---------------------------------------------------------------------------
-// Écran 0 — Connexion
-// ---------------------------------------------------------------------------
-const vueConnexion = {
-  nav: false,
-  html: () => `
-    <div class="marque">
-      ${ICONES.kumpo()}
-      <h1>Kumpo Sentinel</h1>
-      <p>Pilotage du robot : déplacement,<br>son et lumière</p>
-    </div>
-    <form class="formulaire" id="form-code" novalidate>
-      <label for="code" class="libelle">Code d'accès</label>
-      <input id="code" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••••" required>
-      <button class="btn-principal" type="submit" id="btn-connexion">Se connecter</button>
-      <p id="msg-code">Le code protège le pilotage : sans lui, personne dans le public ne peut commander le robot.</p>
-    </form>
-    <div class="pied">
-      <div class="astuce" id="astuce-install">${ICONES.telephone}<span>Ajoutez l'app à l'écran d'accueil : elle s'ouvre en plein écran comme une vraie application.</span></div>
-      <div class="ligne-pied"><span>Serveur : kumpo-api</span><span>Version ${VERSION}</span></div>
-    </div>`,
-  monter(racine) {
-    racine.classList.add("connexion");
-    if (matchMedia("(display-mode: standalone)").matches || navigator.standalone) $("#astuce-install").hidden = true;
-    const champ = $("#code");
-    champ.focus();
-    $("#form-code").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const msg = $("#msg-code");
-      const bouton = $("#btn-connexion");
-      if (!champ.value) { champ.focus(); return; }
-      bouton.disabled = true;
-      bouton.textContent = "Vérification…";
-      try {
-        const s = await api("POST", "login", { pin: champ.value });
-        localStorage.setItem(CLE_SESSION, JSON.stringify(s));
-        location.hash = "#/accueil";
-      } catch (e) {
-        msg.textContent = e.message;
-        msg.classList.add("erreur");
-        champ.value = "";
-        champ.focus();
-      } finally {
-        bouton.disabled = false;
-        bouton.textContent = "Se connecter";
-      }
-    });
-  },
 };
 
 // ---------------------------------------------------------------------------
@@ -349,7 +263,7 @@ const vueAccueil = {
       li.textContent = frais ? `Pi vue il y a ${Math.round(s.age_s)} s` : "Pas de nouvelles de la Pi";
       li.className = `petit ${frais ? "ok" : "ko"}`;
     } else {
-      li.textContent = etat.apiOk === false ? "kumpo-api ne répond pas" : "…";
+      li.textContent = etat.apiOk === false ? (etat.erreur || "kumpo-api ne répond pas") : "…";
       li.className = `petit ${etat.apiOk === false ? "ko" : ""}`;
     }
 
@@ -410,7 +324,7 @@ function maintenir(bouton, dir) {
   relacher();
   bouton.classList.add("actif");
   const envoyer = () => api("POST", "move", corpsMove(dir)).catch((e) => {
-    if (e.message !== "session expirée") toast(e.message);
+    toast(e.message);
     relacher();
   });
   maintien = { dir, bouton, minuteur: setInterval(envoyer, PERIODE_MOVE_MS) };
@@ -722,10 +636,8 @@ const vueReglages = {
       <h2>Journal</h2>
       <div id="journal"><div class="journal-ligne"><span class="m gris">Chargement…</span></div></div>
     </section>
-    <button class="btn-second" id="btn-deco">Se déconnecter</button>
     <div class="ligne-pied"><span>Kumpo Sentinel</span><span>Version ${VERSION}</span></div>`,
   monter() {
-    $("#btn-deco").addEventListener("click", () => deconnecter());
     this.maj();
   },
   maj() {
@@ -734,7 +646,7 @@ const vueReglages = {
     else if (robotEnLigne()) { pi.textContent = "En ligne"; pi.className = "ok"; }
     else { pi.textContent = "Hors ligne"; pi.className = "ko"; }
     const a = $("#r-api");
-    if (etat.apiOk === false) { a.textContent = "injoignable"; a.className = "ko"; }
+    if (etat.apiOk === false) { a.textContent = etat.erreur || "injoignable"; a.className = "ko"; }
     else if (etat.apiOk) { a.textContent = `OK · ${etat.latence} ms`; a.className = "ok"; }
   },
   majJournal() {
@@ -749,7 +661,6 @@ const vueReglages = {
 // Navigation
 // ---------------------------------------------------------------------------
 const VUES = {
-  connexion: vueConnexion,
   accueil: vueAccueil,
   deplacer: vueDeplacer,
   son: vueSon,
@@ -762,9 +673,7 @@ let vueCourante = null;
 function afficher() {
   let nom = (location.hash.replace(/^#\/?/, "").split("?")[0]) || "accueil";
   if (!VUES[nom]) nom = "accueil";
-  const connecte = !!lireSession();
-  if (!connecte && nom !== "connexion") { location.replace("#/connexion"); return; }
-  if (connecte && nom === "connexion") { location.replace("#/accueil"); return; }
+  if (!location.hash.startsWith("#/" + nom)) { location.replace("#/" + nom); return; }
 
   vueCourante?.demonter?.();
   const vue = VUES[nom];

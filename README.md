@@ -4,7 +4,7 @@ Application web installable (PWA) pour piloter le robot **Kumpo Sentinel** depui
 son, lumière et déplacement.
 
 ```
-Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (vérifie le code d'accès, ajoute X-API-Key)
+Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (ajoute la clé X-API-Key)
                                    │ HTTP + X-API-Key
                                    ▼
                     kumpo-api (FastAPI, port 8002) ──MQTT──▶ Mosquitto ──▶ kumpo-agent (Raspberry Pi)
@@ -14,8 +14,8 @@ Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (vérifie le code 
 
 | Fichier | Rôle |
 |---|---|
-| `index.html`, `css/app.css`, `js/app.js` | L'application (6 écrans : Connexion, Tableau de bord, Déplacement, Son, Lumière, Réglages) |
-| `api/kumpo.js` | Fonction serverless Vercel : vérifie le code d'accès et relaie vers kumpo-api |
+| `index.html`, `css/app.css`, `js/app.js` | L'application (5 écrans : Tableau de bord, Déplacement, Son, Lumière, Réglages) |
+| `api/kumpo.js` | Fonction serverless Vercel : relaie vers kumpo-api en ajoutant la clé |
 | `vercel.json` | Redirige `/api/kumpo/<route>` vers la fonction, en-têtes de sécurité |
 | `manifest.json`, `sw.js`, `icons/` | Installation sur l'écran d'accueil |
 
@@ -23,7 +23,6 @@ Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (vérifie le code 
 
 | Écran | État |
 |---|---|
-| Connexion | Branché (code vérifié côté serveur par la fonction Vercel) |
 | Son | Branché : lecture, pause, reprise, arrêt, précédent, volume, bibliothèque |
 | Tableau de bord | Branché : état du robot en direct (toutes les 2 s), bouton ARRÊT |
 | Réglages | Branché : état de la Pi et de l'API, journal (`kumpo/event`) |
@@ -38,19 +37,20 @@ Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (vérifie le code 
 
    | Variable | Valeur |
    |---|---|
-   | `KUMPO_API_KEY` | la clé de kumpo-api (fichier `kumpo.env` sur le serveur) |
-   | `KUMPO_PIN` | le code d'accès de l'application (6 chiffres ou plus) |
+   | `KUMPO_API_KEY` | la clé de kumpo-api (fichier `kumpo.env` sur le serveur) — obligatoire |
    | `KUMPO_API_URL` | facultatif, par défaut `http://209.38.68.161:8002` |
+   | `KUMPO_MOVE_ACTIF` | ne pas créer avant l'étape 6 ; `oui` autorise les ordres de déplacement |
 
 3. Redéployer après avoir ajouté les variables.
 
-**Aucun secret dans ce dépôt** : la clé et le code d'accès sont uniquement dans les variables
-d'environnement de Vercel. Changer `KUMPO_PIN` déconnecte tous les téléphones.
+**Aucun secret dans ce dépôt** : la clé est uniquement dans les variables d'environnement de Vercel.
 
 ## Sécurité
 
-- Le code d'accès est vérifié par la fonction Vercel ; elle délivre une session signée de 12 h.
-  Un code faux est refusé après 1,5 s d'attente (ralentit les essais au hasard).
+- **Pas de code d'accès** : toute personne qui connaît l'adresse de l'application peut commander
+  le son (et plus tard la lumière). Ne pas diffuser l'adresse.
+- Les ordres de déplacement sont refusés par la fonction Vercel (403) tant que
+  `KUMPO_MOVE_ACTIF` ne vaut pas `oui`. Avant de l'activer (étape 6), remettre un code d'accès.
 - La clé `X-API-Key` ne quitte jamais Vercel.
 - Seules les routes de kumpo-api prévues sont relayées : `status`, `sons`, `events` (GET) et
   `son`, `lumiere`, `move`, `stop` (POST).

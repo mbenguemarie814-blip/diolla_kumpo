@@ -140,21 +140,6 @@ input[type=range] { width: 100%; accent-color: var(--ocre); height: 28px; margin
 .curseur label span:first-child { font-weight: 600; }
 .curseur label span:last-child { color: var(--ocre); }
 
-/* --- Connexion --- */
-.connexion { padding-top: calc(56px + env(safe-area-inset-top)); gap: 28px; }
-.marque { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 24px; }
-.marque h1 { font-size: 34px; text-align: center; }
-.marque p { margin: 0; font-size: 15px; color: var(--texte-2); text-align: center; line-height: 1.5; }
-.formulaire { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
-.formulaire input {
-  height: 52px; padding: 0 16px; border-radius: 14px; border: 1px solid var(--bordure-2);
-  background: var(--surface); color: var(--texte); font-size: 20px; letter-spacing: .3em; font-family: Inter, sans-serif;
-}
-.formulaire p { margin: 0; font-size: 12px; color: var(--texte-2); line-height: 1.5; }
-.erreur { color: #F08A78 !important; font-weight: 600; }
-.pied { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
-.astuce { display: flex; gap: 12px; align-items: center; padding: 14px; border-radius: 16px; background: var(--surface); border: 1px solid var(--bordure); font-size: 13px; line-height: 1.45; }
-.astuce svg { flex: none; }
 .ligne-pied { display: flex; justify-content: space-between; font-size: 12px; color: var(--texte-2); }
 
 /* --- Niveau sonore --- */
