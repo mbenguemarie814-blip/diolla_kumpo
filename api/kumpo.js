@@ -25,6 +25,8 @@ const ROUTES = {
   "POST move": "/api/move",
   "POST stop": "/api/stop",
   "POST micro": "/api/micro",
+  "POST danse": "/api/danse",
+  "POST nema": "/api/nema",
 };
 
 export default async function handler(req, res) {
