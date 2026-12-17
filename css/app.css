@@ -144,9 +144,10 @@ input[type=range] { width: 100%; accent-color: var(--ocre); height: 28px; margin
 
 /* --- Niveau sonore --- */
 .barres { display: flex; gap: 3px; align-items: flex-end; height: 28px; }
-.barres div { flex: 1; border-radius: 2px; background: var(--ocre); min-height: 2px; transition: height .3s; }
+.barres div { flex: 1; border-radius: 2px; background: var(--ocre); min-height: 2px; transition: height .15s; }
+.barres div.sous { background: #6B5222; }
 .barres div.fort { background: var(--rouge); }
-.barres.vide div { background: var(--bordure); }
+.barres div.vide, .barres.vide div { background: var(--bordure); }
 
 /* --- Son --- */
 .lecteur { padding: 16px; border-radius: 20px; background: var(--surface); border: 1px solid var(--bordure); display: flex; flex-direction: column; gap: 14px; }

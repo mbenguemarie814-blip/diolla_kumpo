@@ -2,7 +2,7 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.3";
+const VERSION = "1.4";
 
 // Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
 // les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
@@ -10,7 +10,8 @@ const DEPLACEMENT_ACTIF = false;
 // Étape 5 du plan : l'écran Lumière pilote le ruban via kumpo/cmd/lumiere.
 const LUMIERE_ACTIVE = true;
 
-const PERIODE_STATUS_MS = 2000;
+const PERIODE_STATUS_MS = 2000;       // écrans ordinaires
+const PERIODE_STATUS_MICRO_MS = 500;  // Tableau de bord : suit le micro (la Pi mesure par tranches de 0,5 s)
 const PERIODE_EVENTS_MS = 5000;
 const PERIODE_MOVE_MS = 330;          // ~3 ordres par seconde, chacun valable 1 s
 const STATUS_PERIME_S = 30;           // au-delà, les données de la Pi sont trop vieilles
@@ -106,7 +107,10 @@ async function commande(route, corps) {
   }
 }
 
+let statusEnCours = false;
 async function rafraichirStatus() {
+  if (statusEnCours) return;          // la réponse précédente n'est pas encore arrivée
+  statusEnCours = true;
   const t0 = performance.now();
   try {
     const s = await api("GET", "status");
@@ -117,10 +121,14 @@ async function rafraichirStatus() {
     if (typeof s.mic_level === "number") {
       etat.niveaux.push(Math.max(0, Math.min(1, s.mic_level)));
       if (etat.niveaux.length > 24) etat.niveaux.shift();
+    } else if (s.mic && !s.mic.ok) {
+      etat.niveaux = [];
     }
   } catch (e) {
     etat.apiOk = false;
     etat.erreur = e.message;
+  } finally {
+    statusEnCours = false;
   }
   vueCourante?.maj?.();
 }
@@ -148,7 +156,7 @@ function demarrerSuivi() {
   arreterSuivi();
   if (document.hidden) return;
   rafraichirStatus();
-  minuteurStatus = setInterval(rafraichirStatus, PERIODE_STATUS_MS);
+  minuteurStatus = setInterval(rafraichirStatus, vueCourante?.periode || PERIODE_STATUS_MS);
   if (vueCourante?.majJournal) {
     rafraichirEvents();
     minuteurEvents = setInterval(rafraichirEvents, PERIODE_EVENTS_MS);
@@ -198,6 +206,7 @@ const ICONES = {
 // Écran 1 — Tableau de bord
 // ---------------------------------------------------------------------------
 const vueAccueil = {
+  periode: PERIODE_STATUS_MICRO_MS,
   html: () => `
     <div class="entete" style="align-items:flex-start">
       <div><div class="surtitre">KUMPO SENTINEL</div><h1 style="margin-top:4px">Tableau de bord</h1></div>
@@ -282,19 +291,26 @@ const vueAccueil = {
       $("#son-info").textContent = `${libelle}${son.volume != null ? ` · ${son.volume} %` : ""}`;
     }
 
+    // Barres : échelle en racine carrée (proche de l'oreille) pour voir aussi les sons faibles.
+    // Sous le seuil : ocre pâle ; au-dessus : ocre ; au-dessus de 75 % : rouge.
     const barres = $("#barres");
+    const seuil = s && s.mic && typeof s.mic.seuil === "number" ? s.mic.seuil : 0.1;
     if (etat.niveaux.length) {
       barres.classList.remove("vide");
-      const niv = Array(24 - etat.niveaux.length).fill(0).concat(etat.niveaux);
+      const niv = Array(24 - etat.niveaux.length).fill(null).concat(etat.niveaux);
       $$("div", barres).forEach((b, i) => {
-        b.style.height = `${Math.max(4, niv[i] * 100)}%`;
-        b.classList.toggle("fort", niv[i] > 0.75);
+        const v = niv[i];
+        b.style.height = v == null ? "2px" : `${Math.max(8, Math.sqrt(v) * 100)}%`;
+        b.classList.toggle("sous", v != null && v < seuil);
+        b.classList.toggle("fort", v != null && v > 0.75);
+        b.classList.toggle("vide", v == null);
       });
-      $("#micro-info").textContent = "micro USB";
+      const dernier = etat.niveaux[etat.niveaux.length - 1];
+      $("#micro-info").textContent = `micro USB · ${Math.round(dernier * 100)} %`;
     } else {
       barres.classList.add("vide");
-      $$("div", barres).forEach((b) => (b.style.height = "4px"));
-      $("#micro-info").textContent = "micro : étape 7";
+      $$("div", barres).forEach((b) => (b.style.height = "2px"));
+      $("#micro-info").textContent = s && s.mic && !s.mic.ok ? "micro débranché" : "micro : en attente";
     }
   },
 };
