@@ -2,7 +2,7 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.7";
+const VERSION = "1.8";
 
 // Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
 // les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
@@ -474,7 +474,6 @@ const vueDanse = {
   onglet: "deplacer",
   periode: PERIODE_STATUS_MICRO_MS,
   html: () => {
-    const n = etat.nema;
     return `
     <a href="#/deplacer" class="retour">← Déplacement</a>
     <div class="entete" style="margin-top:-6px"><h1>Danse</h1><span class="info">Simulation : NEMA 17</span></div>
@@ -498,21 +497,11 @@ const vueDanse = {
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
         <div style="font-size:15px;font-weight:700">Tout est automatique</div><span class="badge gris">rien à régler</span>
       </div>
-      <div class="rang"><span>Mouvement</span><span id="auto-mvt" class="gris">—</span></div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline"><span>Rotation (toupie)</span><span><b class="bpm" style="font-size:28px" id="auto-tr">0</b> <span class="gris">tr/min</span></span></div>
+      <div class="jauge-toupie"><div id="auto-jauge"></div></div>
+      <div class="rang"><span>Sens</span><span id="auto-sens" class="gris">—</span></div>
       <div class="rang"><span>Lumière</span><span id="auto-lum" class="gris">—</span></div>
-      <div class="petit">Temps forts : grand mouvement (jusqu’à ¼ de tour), temps faibles : petit. Sens inversé à chaque mesure, 30 tr/min au plus. La lumière suit le tempo : respiration (lent), vague (moyen), chenillard (rapide).</div>
-    </div>
-    <div class="carte" id="carte-nema">
-      <div><div style="font-size:15px;font-weight:700">Commande manuelle du NEMA</div><div class="petit" id="nema-info">—</div></div>
-      <div class="choix" id="tours">${[0.25, 0.5, 1].map((t) => `<button data-t="${t}" class="${t === n.tours ? "on" : ""}">${t === 1 ? "1 tour" : t === 0.5 ? "½ tour" : "¼ tour"}</button>`).join("")}</div>
-      <div class="grille-2">
-        <button class="btn-tour" data-sens="anti">${ICONES.tourGauche}<span>Gauche</span></button>
-        <button class="btn-tour" data-sens="horaire"><span>Droite</span>${ICONES.tourDroite}</button>
-      </div>
-      <div class="curseur">
-        <label for="nvit"><span style="font-weight:400" class="petit">Vitesse</span><span id="nvit-val">${trMin(n.vitesse)} tr/min</span></label>
-        <input id="nvit" type="range" min="0" max="100" step="5" value="${n.vitesse}">
-      </div>
+      <div class="petit">Le Kumpo tourne sur lui-même sans s’arrêter, de plus en plus vite quand le son devient intense (jusqu’à <span id="auto-max">120</span> tr/min), plus lentement quand il est calme. Silence de 2 s : il freine et s’arrête ; il repart dans l’autre sens. La lumière suit le tempo : respiration (lent), vague (moyen), chenillard (rapide).</div>
     </div>
     <button class="btn-arret compact" id="btn-arret-moteur">ARRÊT DU MOTEUR</button>`;
   },
@@ -530,18 +519,6 @@ const vueDanse = {
       this.maj();
     });
 
-    $$("#tours button").forEach((b) => b.addEventListener("click", () => {
-      etat.nema.tours = Number(b.dataset.t);
-      $$("#tours button").forEach((x) => x.classList.toggle("on", x === b));
-    }));
-    $("#nvit").addEventListener("input", (e) => {
-      etat.nema.vitesse = Number(e.target.value);
-      $("#nvit-val").textContent = `${trMin(etat.nema.vitesse)} tr/min`;
-    });
-    $$(".btn-tour").forEach((b) => b.addEventListener("click", () => {
-      if (danseActive()) return toast("Arrêtez d'abord la danse");
-      commande("nema", { action: "tourner", tours: etat.nema.tours, sens: b.dataset.sens, vitesse: etat.nema.vitesse });
-    }));
     $("#btn-arret-moteur").addEventListener("click", async () => {
       etat.danseAttendue = { valeur: false, jusqua: Date.now() + 5000 };
       if (await commande("nema", { action: "stop" })) toast("Moteur arrêté", "info");
@@ -591,14 +568,15 @@ const vueDanse = {
       : on ? "Micro en écoute seulement · voix en direct coupée" : "Le micro écoutera le rythme pendant la danse";
 
     const actif = on && d.rythme;
-    $("#auto-mvt").textContent = actif && d.amplitude ? `${d.amplitude}° au dernier coup` : on ? "attend un rythme" : "—";
+    const tr = on && typeof d.tr_min === "number" ? d.tr_min : 0;
+    const max = d.tr_min_max || 120;
+    $("#auto-tr").textContent = tr;
+    $("#auto-max").textContent = max;
+    $("#auto-jauge").style.width = `${Math.min(100, (tr / max) * 100)}%`;
+    $("#auto-sens").textContent = actif ? (d.sens === "anti" ? "↺ anti-horaire" : "↻ horaire") : on ? "attend du son" : "—";
     $("#auto-lum").textContent = actif && d.effet ? (EFFETS_DANSE[d.effet] || d.effet) : on ? "attend un rythme" : "—";
-    $("#auto-mvt").className = $("#auto-lum").className = actif ? "ocre" : "gris";
+    $("#auto-sens").className = $("#auto-lum").className = actif ? "ocre" : "gris";
 
-    $("#carte-nema").classList.toggle("grise", on);
-    $$(".btn-tour").forEach((b) => (b.disabled = on || nema.ok === false));
-    $("#nema-info").textContent = on ? "désactivée pendant la danse"
-      : nema.mouvement ? "en mouvement…" : nema.actif ? "driver activé (maintien)" : "au repos · axe libre";
   },
 };
 

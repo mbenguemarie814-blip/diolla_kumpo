@@ -281,3 +281,5 @@ input[type=range] { width: 100%; accent-color: var(--ocre); height: 28px; margin
 .btn-tour:active { border-color: var(--ocre); background: var(--ocre-fond); }
 .btn-tour:disabled { opacity: .45; cursor: not-allowed; }
 .carte.grise .choix, .carte.grise .curseur { opacity: .5; }
+.jauge-toupie { height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.jauge-toupie div { height: 100%; width: 0; background: linear-gradient(90deg, var(--ocre), var(--rouge)); transition: width .4s; }
