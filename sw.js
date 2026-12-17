@@ -4,7 +4,7 @@
 //   toujours par le réseau.
 // Changer VERSION à chaque mise à jour de l'interface pour forcer le rafraîchissement.
 
-const VERSION = "kumpo-v1.6.0";
+const VERSION = "kumpo-v1.7.0";
 const FICHIERS = [
   "/",
   "/index.html",

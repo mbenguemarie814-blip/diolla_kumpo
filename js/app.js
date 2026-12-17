@@ -2,7 +2,7 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.6";
+const VERSION = "1.7";
 
 // Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
 // les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
@@ -60,8 +60,7 @@ const etat = {
   lumiere: { power: false, couleur: 0, effet: "fixe", luminosite: 60, vitesse: 50 },
   lumiereTouchee: 0,    // instant du dernier réglage fait sur le téléphone
   danseAttendue: null,  // { valeur, jusqua } : comme directAttendu, pour le mode danse
-  danseEnCours: false,  // l'utilisatrice bouge un curseur de la danse
-  nema: { tours: 0.25, vitesse: 40 },
+  nema: { tours: 0.25, vitesse: 30 },
 };
 
 const $ = (sel, racine = document) => racine.querySelector(sel);
@@ -457,15 +456,8 @@ const vueDeplacer = {
 // ---------------------------------------------------------------------------
 // Écran Danse (depuis Déplacement) — NEMA 17 piloté par le rythme du micro
 // ---------------------------------------------------------------------------
-const NEMA_TR_MIN = [11, 90];   // vitesse 0 % et 100 % de l'agent, en tours par minute
-
-// Même calcul que l'agent : 0 % = 1/32 de tour, 50 % = 1/8, 100 % = 1/4 par coup.
-function texteIntensite(v) {
-  const i = v / 50;
-  const f = i <= 1 ? 1 / 32 + (1 / 8 - 1 / 32) * i : 1 / 8 + (1 / 8) * (i - 1);
-  for (const d of [4, 8, 16, 32]) if (Math.abs(f - 1 / d) < 0.002) return `1/${d} de tour par coup`;
-  return `≈ ${Math.round(f * 360)}° par coup`;
-}
+const NEMA_TR_MIN = [11, 60];   // vitesse 0 % et 100 % de l'agent, en tours par minute
+const EFFETS_DANSE = { resp: "Respiration", vague: "Vague", chase: "Chenillard" };
 const trMin = (v) => Math.round(NEMA_TR_MIN[0] + (NEMA_TR_MIN[1] - NEMA_TR_MIN[0]) * v / 100);
 
 function danseActive() {
@@ -476,14 +468,12 @@ function danseActive() {
   return reel;
 }
 
-let minuteurDanse = null;
 let dernierCoups = null;
 
 const vueDanse = {
   onglet: "deplacer",
   periode: PERIODE_STATUS_MICRO_MS,
   html: () => {
-    const d = (etat.status && etat.status.danse) || { sensibilite: 60, intensite: 50 };
     const n = etat.nema;
     return `
     <a href="#/deplacer" class="retour">← Déplacement</a>
@@ -504,11 +494,13 @@ const vueDanse = {
       <div class="barres" id="barres">${"<div></div>".repeat(24)}</div>
       <div class="petit" style="display:flex;gap:8px;align-items:center" id="danse-micro">${ICONES.micro}<span>Micro en écoute seulement · voix en direct coupée</span></div>
     </div>
-    <div class="curseur">
-      <label for="sens"><span>Sensibilité au rythme</span><span id="sens-val">${d.sensibilite} %</span></label>
-      <input id="sens" type="range" min="0" max="100" step="5" value="${d.sensibilite}">
-      <label for="int" style="margin-top:6px"><span>Intensité de la danse</span><span id="int-val">${texteIntensite(d.intensite)}</span></label>
-      <input id="int" type="range" min="0" max="100" step="5" value="${d.intensite}">
+    <div class="carte">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <div style="font-size:15px;font-weight:700">Tout est automatique</div><span class="badge gris">rien à régler</span>
+      </div>
+      <div class="rang"><span>Mouvement</span><span id="auto-mvt" class="gris">—</span></div>
+      <div class="rang"><span>Lumière</span><span id="auto-lum" class="gris">—</span></div>
+      <div class="petit">Temps forts : grand mouvement (jusqu’à ¼ de tour), temps faibles : petit. Sens inversé à chaque mesure, 30 tr/min au plus. La lumière suit le tempo : respiration (lent), vague (moyen), chenillard (rapide).</div>
     </div>
     <div class="carte" id="carte-nema">
       <div><div style="font-size:15px;font-weight:700">Commande manuelle du NEMA</div><div class="petit" id="nema-info">—</div></div>
@@ -537,18 +529,6 @@ const vueDanse = {
       setTimeout(() => { b.disabled = false; }, 1000);
       this.maj();
     });
-    const reglage = (id, cle, texte) => {
-      const el = $(id);
-      el.addEventListener("input", () => {
-        etat.danseEnCours = true;
-        $(`${id}-val`).textContent = texte(Number(el.value));
-        clearTimeout(minuteurDanse);
-        minuteurDanse = setTimeout(() => commande("danse", { [cle]: Number(el.value) }), 250);
-      });
-      el.addEventListener("change", () => setTimeout(() => (etat.danseEnCours = false), 1500));
-    };
-    reglage("#sens", "sensibilite", (v) => `${v} %`);
-    reglage("#int", "intensite", texteIntensite);
 
     $$("#tours button").forEach((b) => b.addEventListener("click", () => {
       etat.nema.tours = Number(b.dataset.t);
@@ -610,10 +590,10 @@ const vueDanse = {
     $("#danse-micro span").textContent = st.mic && !st.mic.ok ? "Micro débranché : la danse ne peut pas écouter"
       : on ? "Micro en écoute seulement · voix en direct coupée" : "Le micro écoutera le rythme pendant la danse";
 
-    if (!etat.danseEnCours) {
-      if (typeof d.sensibilite === "number") { $("#sens").value = d.sensibilite; $("#sens-val").textContent = `${d.sensibilite} %`; }
-      if (typeof d.intensite === "number") { $("#int").value = d.intensite; $("#int-val").textContent = texteIntensite(d.intensite); }
-    }
+    const actif = on && d.rythme;
+    $("#auto-mvt").textContent = actif && d.amplitude ? `${d.amplitude}° au dernier coup` : on ? "attend un rythme" : "—";
+    $("#auto-lum").textContent = actif && d.effet ? (EFFETS_DANSE[d.effet] || d.effet) : on ? "attend un rythme" : "—";
+    $("#auto-mvt").className = $("#auto-lum").className = actif ? "ocre" : "gris";
 
     $("#carte-nema").classList.toggle("grise", on);
     $$(".btn-tour").forEach((b) => (b.disabled = on || nema.ok === false));
