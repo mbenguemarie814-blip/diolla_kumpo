@@ -2,13 +2,13 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.1";
+const VERSION = "1.2";
 
 // Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
 // les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
 const DEPLACEMENT_ACTIF = false;
-// Étape 5 du plan : l'écran Lumière sera branché quand kumpo-agent gérera le ruban.
-const LUMIERE_ACTIVE = false;
+// Étape 5 du plan : l'écran Lumière pilote le ruban via kumpo/cmd/lumiere.
+const LUMIERE_ACTIVE = true;
 
 const PERIODE_STATUS_MS = 2000;
 const PERIODE_EVENTS_MS = 5000;
@@ -53,7 +53,8 @@ const etat = {
   sonChoisi: null,
   volumeEnCours: false, // l'utilisatrice bouge le curseur de volume
   deplacement: { mode: "glisse", rayon: 4.5, sens: "horaire", duree: 30, vitesse: 1.0 },
-  lumiere: { couleur: 0, effet: "fixe", luminosite: 60, vitesse: 50 },
+  lumiere: { power: false, couleur: 0, effet: "fixe", luminosite: 60, vitesse: 50 },
+  lumiereTouchee: 0,    // instant du dernier réglage fait sur le téléphone
 };
 
 const $ = (sel, racine = document) => racine.querySelector(sel);
@@ -553,15 +554,30 @@ function couleursLeds() {
   return leds;
 }
 
+let minuteurLumiere = null;
+function envoyerLumiere() {
+  clearTimeout(minuteurLumiere);
+  minuteurLumiere = setTimeout(() => {
+    const l = etat.lumiere;
+    commande("lumiere", {
+      power: l.power,
+      color: COULEURS[l.couleur].hex,
+      effect: l.effet,
+      brightness: l.luminosite,
+      speed: l.vitesse,
+    });
+  }, 150);
+}
+
 const vueLumiere = {
   html: () => {
     const l = etat.lumiere;
     return `
     <div class="entete"><h1>Lumière</h1><span class="info">Ruban WS2812B · 20 LED</span></div>
-    ${LUMIERE_ACTIVE ? "" : `<div class="verrou" style="background:var(--surface);border-color:var(--bordure)"><span>Aperçu seulement : le ruban sera piloté à l'étape 5.</span></div>`}
+    ${LUMIERE_ACTIVE ? `<div class="verrou" id="lum-alerte" hidden><span id="lum-alerte-txt"></span></div>` : `<div class="verrou" style="background:var(--surface);border-color:var(--bordure)"><span>Aperçu seulement : le ruban sera piloté à l'étape 5.</span></div>`}
     <div class="apercu">
       <div class="leds" id="leds">${"<div></div>".repeat(20)}</div>
-      <div style="display:flex;justify-content:space-between;font-size:12px" class="gris"><span>Aperçu</span><span style="color:var(--texte);font-weight:600" id="fx-nom"></span></div>
+      <div style="display:flex;justify-content:space-between;font-size:12px" class="gris"><span id="lum-etat">Aperçu</span><span style="color:var(--texte);font-weight:600" id="fx-nom"></span></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:10px">
       <div class="libelle">Couleur</div>
@@ -595,14 +611,59 @@ const vueLumiere = {
       $$(".couleurs button").forEach((b) => { const on = Number(b.dataset.c) === l.couleur; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
       $$(".effets button").forEach((b) => { const on = b.dataset.e === l.effet; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
       $("#fx-nom").textContent = `${EFFETS.find((e) => e.id === l.effet).label} · ${COULEURS[l.couleur].name}`;
+      if (LUMIERE_ACTIVE) {
+        $("#lum-etat").textContent = l.power ? "Ruban allumé" : "Ruban éteint";
+        $("#btn-eteindre").textContent = l.power ? "Éteindre le ruban" : "Allumer le ruban";
+        $("#leds").style.opacity = l.power ? 1 : 0.25;
+      }
       $("#lum-val").textContent = `${l.luminosite} %`;
       $("#vfx-val").textContent = l.vitesse < 34 ? "Lente" : l.vitesse < 67 ? "Moyenne" : "Rapide";
     };
-    $$(".couleurs button").forEach((b) => b.addEventListener("click", () => { l.couleur = Number(b.dataset.c); dessiner(); }));
-    $$(".effets button").forEach((b) => b.addEventListener("click", () => { l.effet = b.dataset.e; dessiner(); }));
-    $("#lum").addEventListener("input", (e) => { l.luminosite = Number(e.target.value); dessiner(); });
-    $("#vfx").addEventListener("input", (e) => { l.vitesse = Number(e.target.value); dessiner(); });
+    this.dessiner = dessiner;
+    // Tout réglage allume le ruban et envoie l'état complet (regroupé pendant 150 ms).
+    const regler = (changement) => {
+      Object.assign(l, changement, { power: true });
+      etat.lumiereTouchee = Date.now();
+      dessiner();
+      envoyerLumiere();
+    };
+    $$(".couleurs button").forEach((b) => b.addEventListener("click", () => regler({ couleur: Number(b.dataset.c) })));
+    $$(".effets button").forEach((b) => b.addEventListener("click", () => regler({ effet: b.dataset.e })));
+    $("#lum").addEventListener("input", (e) => regler({ luminosite: Number(e.target.value) }));
+    $("#vfx").addEventListener("input", (e) => regler({ vitesse: Number(e.target.value) }));
+    $("#btn-eteindre").addEventListener("click", () => {
+      l.power = !l.power;
+      etat.lumiereTouchee = Date.now();
+      dessiner();
+      envoyerLumiere();
+    });
+    this.maj();
     dessiner();
+  },
+  // Reprend l'état réel du ruban envoyé par la Pi (sauf juste après un réglage sur le téléphone).
+  maj() {
+    const r = etat.status && etat.status.lumiere;
+    const alerte = $("#lum-alerte");
+    if (alerte) {
+      const probleme = !etat.status ? null : !robotEnLigne() ? "Robot hors ligne : le ruban ne reçoit pas les ordres."
+        : r && r.ok === false ? "La Pi ne trouve pas le ruban (voir le journal dans Réglages)."
+        : !r ? "Cette version de kumpo-agent ne gère pas encore le ruban." : null;
+      alerte.hidden = !probleme;
+      if (probleme) $("#lum-alerte-txt").textContent = probleme;
+    }
+    if (!r || Date.now() - etat.lumiereTouchee < 3000) return;
+    const l = etat.lumiere;
+    const i = COULEURS.findIndex((c) => c.hex.toUpperCase() === String(r.color).toUpperCase());
+    Object.assign(l, {
+      power: !!r.power,
+      couleur: i >= 0 ? i : l.couleur,
+      effet: EFFETS.some((e) => e.id === r.effect) ? r.effect : l.effet,
+      luminosite: typeof r.brightness === "number" ? r.brightness : l.luminosite,
+      vitesse: typeof r.speed === "number" ? r.speed : l.vitesse,
+    });
+    $("#lum").value = l.luminosite;
+    $("#vfx").value = l.vitesse;
+    this.dessiner?.();
   },
 };
 

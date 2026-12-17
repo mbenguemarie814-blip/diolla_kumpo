@@ -26,7 +26,7 @@ Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (ajoute la clé X-
 | Son | Branché : lecture, pause, reprise, arrêt, précédent, volume, bibliothèque |
 | Tableau de bord | Branché : état du robot en direct (toutes les 2 s), bouton ARRÊT |
 | Réglages | Branché : état de la Pi et de l'API, journal (`kumpo/event`) |
-| Lumière | Aperçu seulement : branché à l'étape 5 (`LUMIERE_ACTIVE` dans `js/app.js`) |
+| Lumière | Branché : couleur, effet, luminosité, vitesse, allumer / éteindre (`kumpo/cmd/lumiere`) |
 | Déplacement | **Verrouillé** jusqu'à l'étape 6 (`DEPLACEMENT_ACTIF` dans `js/app.js`). Le bouton ARRÊT reste actif. |
 
 ## Déploiement sur Vercel
@@ -48,7 +48,7 @@ Téléphone (PWA) ──HTTPS──▶ Vercel : /api/kumpo/*  (ajoute la clé X-
 ## Sécurité
 
 - **Pas de code d'accès** : toute personne qui connaît l'adresse de l'application peut commander
-  le son (et plus tard la lumière). Ne pas diffuser l'adresse.
+  le son et la lumière. Ne pas diffuser l'adresse.
 - Les ordres de déplacement sont refusés par la fonction Vercel (403) tant que
   `KUMPO_MOVE_ACTIF` ne vaut pas `oui`. Avant de l'activer (étape 6), remettre un code d'accès.
 - La clé `X-API-Key` ne quitte jamais Vercel.
