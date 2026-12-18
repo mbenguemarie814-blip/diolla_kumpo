@@ -284,8 +284,7 @@ input[type=range] { width: 100%; accent-color: var(--ocre); height: 28px; margin
 .jauge-toupie { height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
 .jauge-toupie div { height: 100%; width: 0; background: linear-gradient(90deg, var(--ocre), var(--rouge)); transition: width .4s; }
 
-/* --- Déplacement : code d'accès et boutons indisponibles (v1.9) --- */
-.champ-code { height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--bordure-2); background: var(--surface-2); color: var(--texte); font-size: 18px; width: 100%; }
+/* --- Déplacement : boutons indisponibles (v1.9) --- */
 .segments button:disabled, .pave button:disabled { opacity: .35; cursor: not-allowed; }
 .pave button:disabled { pointer-events: none; }
 .raison { margin: 0; padding: 10px 14px; border-radius: 12px; text-align: center; font-size: 14px; font-weight: 600; color: var(--vert); background: var(--vert-fond); }

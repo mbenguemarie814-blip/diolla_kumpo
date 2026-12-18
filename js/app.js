@@ -2,10 +2,10 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.9.1";
+const VERSION = "1.9.2";
 
 // Étape 6 du plan : une seule roue montée. Seuls le mode GLISSEMENT et avant / arrière sont
-// possibles ; le déplacement demande le code d'accès, vérifié par la fonction Vercel.
+// possibles. Pas de code d'accès : appli de test.
 const MODES_POSSIBLES = ["glisse"];
 const DIRECTIONS_POSSIBLES = ["avant", "arriere"];
 // Étape 5 du plan : l'écran Lumière pilote le ruban via kumpo/cmd/lumiere.
@@ -81,8 +81,6 @@ function titreSon(fichier) {
 // ---------------------------------------------------------------------------
 async function api(methode, route, corps) {
   const options = { method: methode, headers: { Accept: "application/json" }, cache: "no-store" };
-  const session = route === "move" ? lireSession() : null;
-  if (session) options.headers.Authorization = `Bearer ${session.token}`;
   if (corps !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(corps);
@@ -97,21 +95,9 @@ async function api(methode, route, corps) {
   try { data = await r.json(); } catch { /* corps vide */ }
   if (!r.ok) {
     const detail = Array.isArray(data.detail) ? "Commande refusée (contenu invalide)" : data.detail;
-    const erreur = new Error(detail || `Erreur ${r.status}`);
-    erreur.statut = r.status;
-    throw erreur;
+    throw new Error(detail || `Erreur ${r.status}`);
   }
   return data;
-}
-
-// Jeton du déplacement, donné par Vercel après vérification du code (le code n'est jamais gardé).
-const CLE_SESSION = "kumpo.session";
-function lireSession() {
-  try {
-    const s = JSON.parse(localStorage.getItem(CLE_SESSION) || "null");
-    if (s && s.token && s.exp * 1000 > Date.now()) return s;
-  } catch { /* session illisible */ }
-  return null;
 }
 
 // Envoie une commande ; affiche l'erreur éventuelle et rafraîchit l'état peu après.
@@ -371,7 +357,7 @@ function relacher() {
 }
 
 function maintenir(bouton, dir) {
-  if (!lireSession() || !MODES_POSSIBLES.includes(etat.deplacement.mode) || !DIRECTIONS_POSSIBLES.includes(dir)) return;
+  if (!MODES_POSSIBLES.includes(etat.deplacement.mode) || !DIRECTIONS_POSSIBLES.includes(dir)) return;
   relacher();
   bouton.classList.add("actif");
   const m = { dir, bouton, enVol: null };
@@ -381,7 +367,6 @@ function maintenir(bouton, dir) {
       if (maintien !== m) return;
       toast(e.message);
       relacher();
-      if (e.statut === 401) { localStorage.removeItem(CLE_SESSION); afficher(); }
     }).finally(() => { m.enVol = null; });
   };
   m.minuteur = setInterval(envoyer, PERIODE_MOVE_MS);
@@ -399,7 +384,6 @@ const nomVitesse = (v) => (v < 0.8 ? "Lente" : v < 1.3 ? "Moyenne" : "Rapide");
 
 // Pourquoi les flèches sont verrouillées (null = avant / arrière disponibles).
 function raisonVerrou() {
-  if (!lireSession()) return "Tapez d'abord le code d'accès, en haut de l'écran";
   if (etat.apiOk === false) return etat.erreur || "Serveur injoignable";
   if (!etat.status) return "Connexion au robot…";
   if (!robotEnLigne()) return "Robot hors ligne";
@@ -415,12 +399,6 @@ const vueDeplacer = {
     const d = etat.deplacement;
     return `
     <div class="entete"><h1>Déplacement</h1><span class="info">1 roue · test</span></div>
-    ${lireSession() ? "" : `<form class="carte" id="form-code" novalidate>
-      <div style="display:flex;gap:10px;align-items:center">${ICONES.cadenas}<label for="code" style="font-weight:600">Code d'accès du déplacement</label></div>
-      <input id="code" class="champ-code" type="password" autocomplete="current-password" placeholder="••••••">
-      <button class="btn-principal" type="submit" id="btn-code">Déverrouiller</button>
-      <div class="petit" id="msg-code">Le bouton ARRÊT fonctionne toujours, sans code.</div>
-    </form>`}
     <div class="option"><div><div class="t">Roue</div><div class="petit" id="roue-etat">…</div></div><span class="badge gris" id="roue-badge">—</span></div>
     <div class="segments" role="group" aria-label="Mode">
       ${MODES.map((m) => `<button data-mode="${m.id}" aria-pressed="${m.id === d.mode}" class="${m.id === d.mode ? "on" : ""}" ${MODES_POSSIBLES.includes(m.id) ? "" : "disabled"}>${m.label}</button>`).join("")}
@@ -452,22 +430,6 @@ const vueDeplacer = {
     const d = etat.deplacement;
     const params = new URLSearchParams(location.hash.split("?")[1] || "");
     if (MODES_POSSIBLES.includes(params.get("mode"))) d.mode = params.get("mode");
-
-    $("#form-code")?.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const champ = $("#code"), bouton = $("#btn-code"), msg = $("#msg-code");
-      if (!champ.value) return champ.focus();
-      bouton.disabled = true;
-      try {
-        localStorage.setItem(CLE_SESSION, JSON.stringify(await api("POST", "login", { pin: champ.value })));
-        if (vueCourante === this) afficher();
-      } catch (e) {
-        msg.textContent = e.message;
-        msg.className = "petit ko";
-        champ.value = "";
-        bouton.disabled = false;
-      }
-    });
 
     const dessinerMode = () => {
       $$(".segments button").forEach((b) => {
