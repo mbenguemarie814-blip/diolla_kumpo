@@ -2,7 +2,7 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.9";
+const VERSION = "1.9.1";
 
 // Étape 6 du plan : une seule roue montée. Seuls le mode GLISSEMENT et avant / arrière sont
 // possibles ; le déplacement demande le code d'accès, vérifié par la fonction Vercel.
@@ -397,6 +397,18 @@ document.addEventListener("visibilitychange", () => document.hidden && relacher(
 // Pas de km/h affichés : la vitesse réelle de la roue n'est pas encore mesurée.
 const nomVitesse = (v) => (v < 0.8 ? "Lente" : v < 1.3 ? "Moyenne" : "Rapide");
 
+// Pourquoi les flèches sont verrouillées (null = avant / arrière disponibles).
+function raisonVerrou() {
+  if (!lireSession()) return "Tapez d'abord le code d'accès, en haut de l'écran";
+  if (etat.apiOk === false) return etat.erreur || "Serveur injoignable";
+  if (!etat.status) return "Connexion au robot…";
+  if (!robotEnLigne()) return "Robot hors ligne";
+  const r = etat.status.roue;
+  if (!r || !r.active) return "Roue désactivée sur la Pi";
+  if (!r.ok) return "Arduino absent ou débranché";
+  return null;
+}
+
 const vueDeplacer = {
   periode: 1000,
   html: () => {
@@ -415,6 +427,7 @@ const vueDeplacer = {
     </div>
     <p class="description" id="desc"></p>
     <div class="carte" id="options"></div>
+    <p class="raison" id="raison" role="status"></p>
     <div class="pave" id="pave">
       <div class="cercle"></div>
       <button data-dir="avant" aria-label="Avancer (maintenir)" style="left:80px;top:0">${ICONES.haut}</button>
@@ -497,6 +510,15 @@ const vueDeplacer = {
       b.addEventListener("contextmenu", (e) => e.preventDefault());
     });
 
+    // Une flèche verrouillée laisse passer l'appui jusqu'ici (pointer-events: none) : dire pourquoi.
+    $("#pave").addEventListener("pointerdown", (e) => {
+      const touchee = $$("#pave button").find((b) => {
+        const z = b.getBoundingClientRect();
+        return b.disabled && e.clientX >= z.left && e.clientX <= z.right && e.clientY >= z.top && e.clientY <= z.bottom;
+      });
+      if (touchee) toast(raisonVerrou() || "Gauche et droite viendront avec les autres roues");
+    });
+
     $("#btn-arret").addEventListener("click", async () => {
       relacher();
       if (await commande("stop", {})) toast("Ordre d'arrêt envoyé", "info");
@@ -506,7 +528,10 @@ const vueDeplacer = {
   maj() {
     const r = robotEnLigne() ? etat.status.roue : null;
     const pret = !!(r && r.ok);
-    const ouvert = !!lireSession();
+    const raison = raisonVerrou();
+    const ligne = $("#raison");
+    ligne.textContent = raison ? `Flèches verrouillées. ${raison}` : "Maintenez la flèche du haut ou du bas";
+    ligne.classList.toggle("verrouille", !!raison);
     $("#roue-etat").textContent = !robotEnLigne() ? "Robot hors ligne"
       : !r || !r.active ? "Désactivée sur la Pi"
       : !r.ok ? "Arduino absent ou débranché"
@@ -517,7 +542,7 @@ const vueDeplacer = {
     if (maintien && !pret) relacher();
     $$("#pave button").forEach((b) => {
       // Ne jamais désactiver un bouton tenu : son relâchement doit toujours envoyer stop.
-      if (maintien?.bouton !== b) b.disabled = !ouvert || !pret || !DIRECTIONS_POSSIBLES.includes(b.dataset.dir);
+      if (maintien?.bouton !== b) b.disabled = !!raison || !DIRECTIONS_POSSIBLES.includes(b.dataset.dir);
     });
   },
   demonter: relacher,
