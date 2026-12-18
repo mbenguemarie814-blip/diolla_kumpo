@@ -2,11 +2,12 @@
 // Les écrans reprennent les maquettes de kumpo-app/maquettes/.
 // Tous les appels passent par la fonction Vercel /api/kumpo/* (jamais directement par kumpo-api).
 
-const VERSION = "1.8";
+const VERSION = "1.9";
 
-// Étape 6 du plan : le déplacement reste verrouillé tant que le test d'une roue,
-// les résistances de sécurité, le chien de garde Arduino et l'arrêt d'urgence ne sont pas validés.
-const DEPLACEMENT_ACTIF = false;
+// Étape 6 du plan : une seule roue montée. Seuls le mode GLISSEMENT et avant / arrière sont
+// possibles ; le déplacement demande le code d'accès, vérifié par la fonction Vercel.
+const MODES_POSSIBLES = ["glisse"];
+const DIRECTIONS_POSSIBLES = ["avant", "arriere"];
 // Étape 5 du plan : l'écran Lumière pilote le ruban via kumpo/cmd/lumiere.
 const LUMIERE_ACTIVE = true;
 
@@ -80,6 +81,8 @@ function titreSon(fichier) {
 // ---------------------------------------------------------------------------
 async function api(methode, route, corps) {
   const options = { method: methode, headers: { Accept: "application/json" }, cache: "no-store" };
+  const session = route === "move" ? lireSession() : null;
+  if (session) options.headers.Authorization = `Bearer ${session.token}`;
   if (corps !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(corps);
@@ -94,9 +97,21 @@ async function api(methode, route, corps) {
   try { data = await r.json(); } catch { /* corps vide */ }
   if (!r.ok) {
     const detail = Array.isArray(data.detail) ? "Commande refusée (contenu invalide)" : data.detail;
-    throw new Error(detail || `Erreur ${r.status}`);
+    const erreur = new Error(detail || `Erreur ${r.status}`);
+    erreur.statut = r.status;
+    throw erreur;
   }
   return data;
+}
+
+// Jeton du déplacement, donné par Vercel après vérification du code (le code n'est jamais gardé).
+const CLE_SESSION = "kumpo.session";
+function lireSession() {
+  try {
+    const s = JSON.parse(localStorage.getItem(CLE_SESSION) || "null");
+    if (s && s.token && s.exp * 1000 > Date.now()) return s;
+  } catch { /* session illisible */ }
+  return null;
 }
 
 // Envoie une commande ; affiche l'erreur éventuelle et rafraîchit l'état peu après.
@@ -237,7 +252,7 @@ const vueAccueil = {
       <a href="#/deplacer" class="tuile">
         <span class="petit">Mode</span>
         <span class="chiffre" style="font-size:22px" id="mode">—</span>
-        <span class="petit" id="mode-info">Déplacement : étape 6</span>
+        <span class="petit" id="mode-info">Une roue · avant / arrière</span>
       </a>
       <a href="#/son" class="tuile">
         <span class="petit">Son</span>
@@ -291,6 +306,8 @@ const vueAccueil = {
       const m = MODES.find((x) => x.id === s.mode);
       $("#mode").textContent = m ? m.label : String(s.mode).toUpperCase();
       $("#mode-info").textContent = s.moving ? "En mouvement" : "Arrêté";
+    } else if (s && s.roue) {
+      $("#mode").textContent = s.moving ? "EN MARCHE" : "À L'ARRÊT";
     }
 
     const son = s && s.son;
@@ -344,21 +361,31 @@ function corpsMove(dir) {
 
 function relacher() {
   if (!maintien) return;
-  clearInterval(maintien.minuteur);
-  maintien.bouton.classList.remove("actif");
+  const { minuteur, bouton, enVol } = maintien;
+  clearInterval(minuteur);
+  bouton.classList.remove("actif");
   maintien = null;
   commande("stop", {});
+  // Un ordre encore en route pourrait arriver après ce stop : on en renvoie un derrière lui.
+  enVol?.finally(() => { if (!maintien) api("POST", "stop", {}).catch(() => {}); });
 }
 
 function maintenir(bouton, dir) {
-  if (!DEPLACEMENT_ACTIF) return;
+  if (!lireSession() || !MODES_POSSIBLES.includes(etat.deplacement.mode) || !DIRECTIONS_POSSIBLES.includes(dir)) return;
   relacher();
   bouton.classList.add("actif");
-  const envoyer = () => api("POST", "move", corpsMove(dir)).catch((e) => {
-    toast(e.message);
-    relacher();
-  });
-  maintien = { dir, bouton, minuteur: setInterval(envoyer, PERIODE_MOVE_MS) };
+  const m = { dir, bouton, enVol: null };
+  const envoyer = () => {
+    if (m.enVol) return;                 // réseau lent : jamais deux ordres en même temps
+    m.enVol = api("POST", "move", corpsMove(dir)).catch((e) => {
+      if (maintien !== m) return;
+      toast(e.message);
+      relacher();
+      if (e.statut === 401) { localStorage.removeItem(CLE_SESSION); afficher(); }
+    }).finally(() => { m.enVol = null; });
+  };
+  m.minuteur = setInterval(envoyer, PERIODE_MOVE_MS);
+  maintien = m;
   envoyer();
 }
 
@@ -367,14 +394,24 @@ window.addEventListener("blur", relacher);
 window.addEventListener("pagehide", relacher);
 document.addEventListener("visibilitychange", () => document.hidden && relacher());
 
+// Pas de km/h affichés : la vitesse réelle de la roue n'est pas encore mesurée.
+const nomVitesse = (v) => (v < 0.8 ? "Lente" : v < 1.3 ? "Moyenne" : "Rapide");
+
 const vueDeplacer = {
+  periode: 1000,
   html: () => {
     const d = etat.deplacement;
     return `
-    <div class="entete"><h1>Déplacement</h1><span class="info">4 roues · JYQD</span></div>
-    ${DEPLACEMENT_ACTIF ? "" : `<div class="verrou">${ICONES.cadenas}<span><b>Déplacement verrouillé.</b> Il sera activé à l'étape 6, après le test d'une roue, les résistances de sécurité, le chien de garde de l'Arduino et l'arrêt d'urgence matériel. Le bouton ARRÊT reste actif.</span></div>`}
+    <div class="entete"><h1>Déplacement</h1><span class="info">1 roue · test</span></div>
+    ${lireSession() ? "" : `<form class="carte" id="form-code" novalidate>
+      <div style="display:flex;gap:10px;align-items:center">${ICONES.cadenas}<label for="code" style="font-weight:600">Code d'accès du déplacement</label></div>
+      <input id="code" class="champ-code" type="password" autocomplete="current-password" placeholder="••••••">
+      <button class="btn-principal" type="submit" id="btn-code">Déverrouiller</button>
+      <div class="petit" id="msg-code">Le bouton ARRÊT fonctionne toujours, sans code.</div>
+    </form>`}
+    <div class="option"><div><div class="t">Roue</div><div class="petit" id="roue-etat">…</div></div><span class="badge gris" id="roue-badge">—</span></div>
     <div class="segments" role="group" aria-label="Mode">
-      ${MODES.map((m) => `<button data-mode="${m.id}" aria-pressed="${m.id === d.mode}" class="${m.id === d.mode ? "on" : ""}">${m.label}</button>`).join("")}
+      ${MODES.map((m) => `<button data-mode="${m.id}" aria-pressed="${m.id === d.mode}" class="${m.id === d.mode ? "on" : ""}" ${MODES_POSSIBLES.includes(m.id) ? "" : "disabled"}>${m.label}</button>`).join("")}
     </div>
     <p class="description" id="desc"></p>
     <div class="carte" id="options"></div>
@@ -388,8 +425,8 @@ const vueDeplacer = {
     </div>
     <p class="petit" style="margin:-4px 0 0;text-align:center">Relâcher = arrêt en moins d'1 s</p>
     <div class="curseur">
-      <label for="vit"><span>Vitesse maximale</span><span id="vit-val">${virgule(d.vitesse)} km/h</span></label>
-      <input id="vit" type="range" min="0.5" max="1.5" step="0.1" value="${d.vitesse}">
+      <label for="vit"><span>Vitesse</span><span id="vit-val">${nomVitesse(d.vitesse)}</span></label>
+      <input id="vit" type="range" min="0.5" max="1.5" step="0.5" value="${d.vitesse}">
     </div>
     <a href="#/danse" class="option lien-danse">
       ${ICONES.danse}
@@ -401,7 +438,23 @@ const vueDeplacer = {
   monter() {
     const d = etat.deplacement;
     const params = new URLSearchParams(location.hash.split("?")[1] || "");
-    if (MODES.some((m) => m.id === params.get("mode"))) d.mode = params.get("mode");
+    if (MODES_POSSIBLES.includes(params.get("mode"))) d.mode = params.get("mode");
+
+    $("#form-code")?.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const champ = $("#code"), bouton = $("#btn-code"), msg = $("#msg-code");
+      if (!champ.value) return champ.focus();
+      bouton.disabled = true;
+      try {
+        localStorage.setItem(CLE_SESSION, JSON.stringify(await api("POST", "login", { pin: champ.value })));
+        if (vueCourante === this) afficher();
+      } catch (e) {
+        msg.textContent = e.message;
+        msg.className = "petit ko";
+        champ.value = "";
+        bouton.disabled = false;
+      }
+    });
 
     const dessinerMode = () => {
       $$(".segments button").forEach((b) => {
@@ -412,7 +465,7 @@ const vueDeplacer = {
       $("#desc").textContent = MODES.find((m) => m.id === d.mode).desc;
       const opt = $("#options");
       if (d.mode === "glisse") {
-        opt.innerHTML = `<div style="display:flex;justify-content:space-between;font-size:13px"><span style="font-weight:600">Direction</span><span class="gris">avant / arrière, virages doux</span></div><div class="petit">Utilisez le pavé ci-dessous.</div>`;
+        opt.innerHTML = `<div style="display:flex;justify-content:space-between;font-size:13px"><span style="font-weight:600">Direction</span><span class="gris">avant / arrière</span></div><div class="petit">Gauche, droite, ORBITE et TRANSE viendront avec les autres roues.</div>`;
       } else if (d.mode === "orbite") {
         opt.innerHTML = `<div class="curseur"><label for="rayon"><span>Rayon du cercle</span><span id="rayon-val">${virgule(d.rayon)} m</span></label>
           <input id="rayon" type="range" min="3" max="6" step="0.5" value="${d.rayon}"></div>
@@ -432,10 +485,9 @@ const vueDeplacer = {
     $$(".segments button").forEach((b) => b.addEventListener("click", () => { d.mode = b.dataset.mode; dessinerMode(); }));
     dessinerMode();
 
-    $("#vit").addEventListener("input", (e) => { d.vitesse = Number(e.target.value); $("#vit-val").textContent = `${virgule(d.vitesse)} km/h`; });
+    $("#vit").addEventListener("input", (e) => { d.vitesse = Number(e.target.value); $("#vit-val").textContent = nomVitesse(d.vitesse); });
 
     $$("#pave button").forEach((b) => {
-      b.disabled = !DEPLACEMENT_ACTIF;
       b.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         b.setPointerCapture(e.pointerId);
@@ -448,6 +500,24 @@ const vueDeplacer = {
     $("#btn-arret").addEventListener("click", async () => {
       relacher();
       if (await commande("stop", {})) toast("Ordre d'arrêt envoyé", "info");
+    });
+    this.maj();
+  },
+  maj() {
+    const r = robotEnLigne() ? etat.status.roue : null;
+    const pret = !!(r && r.ok);
+    const ouvert = !!lireSession();
+    $("#roue-etat").textContent = !robotEnLigne() ? "Robot hors ligne"
+      : !r || !r.active ? "Désactivée sur la Pi"
+      : !r.ok ? "Arduino absent ou débranché"
+      : r.marche ? `En marche · ${r.sens === "arriere" ? "arrière" : "avant"} · niveau ${r.niveau} sur ${r.niveau_max}` : "À l'arrêt";
+    const badge = $("#roue-badge");
+    badge.textContent = !pret ? "Indisponible" : r.marche ? "EN MARCHE" : "Prête";
+    badge.className = `badge ${!pret ? "gris" : r.marche ? "rouge" : ""}`;
+    if (maintien && !pret) relacher();
+    $$("#pave button").forEach((b) => {
+      // Ne jamais désactiver un bouton tenu : son relâchement doit toujours envoyer stop.
+      if (maintien?.bouton !== b) b.disabled = !ouvert || !pret || !DIRECTIONS_POSSIBLES.includes(b.dataset.dir);
     });
   },
   demonter: relacher,
@@ -903,15 +973,15 @@ const vueReglages = {
       <h2>Chaîne de sécurité</h2>
       <div class="rang"><span>Arrêt d’urgence matériel</span><span class="gris">à installer (étape 6)</span></div>
       <div class="rang"><span>Ordre de déplacement valable</span><span style="font-weight:600">1 s</span></div>
-      <div class="rang"><span>Chien de garde de la Pi</span><span class="gris">étape 6</span></div>
-      <div class="rang"><span>Chien de garde de l’Arduino (0,5 s)</span><span class="gris">étape 6</span></div>
+      <div class="rang"><span>Chien de garde de la Pi</span><span style="font-weight:600">1 s</span></div>
+      <div class="rang"><span>Chien de garde de l’Arduino</span><span style="font-weight:600">1 s</span></div>
     </section>
     <section class="section">
       <h2>Connexion</h2>
       <div class="rang"><span>Raspberry Pi</span><span id="r-pi">…</span></div>
       <div class="rang"><span>Serveur kumpo-api</span><span id="r-api" class="gris">port 8002 · via Vercel</span></div>
       <div class="rang"><span>Broker MQTT</span><span class="gris">compte « kumpo »</span></div>
-      <div class="rang"><span>Arduino (roues)</span><span class="gris">étape 6</span></div>
+      <div class="rang"><span>Arduino (roue)</span><span id="r-roue" class="gris">…</span></div>
     </section>
     <section class="section" style="padding-bottom:8px">
       <h2>Journal</h2>
@@ -926,6 +996,10 @@ const vueReglages = {
     if (!etat.status) { pi.textContent = etat.apiOk === false ? "inconnu" : "…"; pi.className = "gris"; }
     else if (robotEnLigne()) { pi.textContent = "En ligne"; pi.className = "ok"; }
     else { pi.textContent = "Hors ligne"; pi.className = "ko"; }
+    const r = robotEnLigne() ? etat.status.roue : null;
+    const ro = $("#r-roue");
+    ro.textContent = !r ? "inconnu" : !r.active ? "désactivé" : r.ok ? "Branché" : "Absent";
+    ro.className = r && r.active ? (r.ok ? "ok" : "ko") : "gris";
     const a = $("#r-api");
     if (etat.apiOk === false) { a.textContent = etat.erreur || "injoignable"; a.className = "ko"; }
     else if (etat.apiOk) { a.textContent = `OK · ${etat.latence} ms`; a.className = "ok"; }
